@@ -412,9 +412,13 @@ void start_or_resume_game(AppState& state) {
 }
 
 void draw_launcher_menu(AppState& state) {
-  const auto* viewport=ImGui::GetMainViewport();
-  ImGui::SetNextWindowPos(viewport->WorkPos,ImGuiCond_Always);
-  ImGui::SetNextWindowSize(viewport->WorkSize,ImGuiCond_Always);
+  // ImGui's DisplaySize is expressed in SDL window coordinates (points),
+  // whereas the main viewport WorkSize may be reduced by platform-specific
+  // work-area handling. This app has no docked panels or menu bar, so the
+  // launcher surface must cover the complete client area on every platform.
+  const ImVec2 display_size=ImGui::GetIO().DisplaySize;
+  ImGui::SetNextWindowPos(ImVec2(0.0F,0.0F),ImGuiCond_Always);
+  ImGui::SetNextWindowSize(display_size,ImGuiCond_Always);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0.0F);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(24,18));
   ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(10,8));
@@ -604,8 +608,12 @@ void render_game(AppState& state,SDL_Renderer* renderer) {
         static_cast<int>(frame.width*sizeof(std::uint32_t)))) return;
   SDL_SetTextureScaleMode(state.texture,
     state.settings.linear_filter?SDL_SCALEMODE_LINEAR:SDL_SCALEMODE_NEAREST);
+  // SDL_RenderTexture uses renderer/window coordinates. The renderer
+  // output size is in physical pixels and can be larger on HiDPI displays;
+  // using that pixel size as a destination rectangle makes the game view
+  // overflow its window on Retina/HiDPI systems.
   int output_width=0,output_height=0;
-  if (!SDL_GetRenderOutputSize(renderer,&output_width,&output_height)) return;
+  if (!SDL_GetWindowSize(state.window,&output_width,&output_height)) return;
   constexpr float display_aspect=4.0F/3.0F;
   float width=static_cast<float>(output_width);
   float height=width/display_aspect;
