@@ -470,9 +470,32 @@ void draw_launcher_menu(AppState& state) {
   ImGui::TextDisabled("Choose your cartridge dump and configure the Atari before starting.");
   ImGui::Separator();
 
-  const float footer_height=72.0F;
+  // Keep the primary action in a fixed top action bar. The setup cards below
+  // may contain long settings tables, so placing Start Game after them can
+  // push it outside the visible window on smaller displays.
+  const bool can_start=state.rom_valid&&state.game->is_loaded();
+  ImGui::BeginDisabled(!can_start);
+  if (ImGui::Button(state.game_started?"RESUME GAME":"START GAME",ImVec2(240,48)))
+    start_or_resume_game(state);
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (can_start) {
+    ImGui::TextDisabled("Your Oink! dump is ready.");
+  } else if (state.rom_valid) {
+    ImGui::TextDisabled("The game runtime did not finish loading the selected dump.");
+  } else {
+    ImGui::TextDisabled("Select and verify your Oink! dump to enable Start Game.");
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("QUIT",ImVec2(110,48))) state.running=false;
+  if (!state.runtime_error.empty()) {
+    ImGui::TextColored(ImVec4(1.0F,0.35F,0.25F,1.0F),
+      "GAME START FAILED: %s",state.runtime_error.c_str());
+  }
+  ImGui::Separator();
+
   ImVec2 body_size=ImGui::GetContentRegionAvail();
-  body_size.y=std::max(180.0F,body_size.y-footer_height);
+  body_size.y=std::max(180.0F,body_size.y-12.0F);
   if (ImGui::BeginTable("##oink_setup_layout",2,
       ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_SizingStretchProp,
       ImVec2(0,body_size.y))) {
@@ -568,19 +591,6 @@ void draw_launcher_menu(AppState& state) {
     ImGui::EndChild();
     ImGui::EndTable();
   }
-
-  ImGui::Spacing();
-  ImGui::Separator();
-  ImGui::BeginDisabled(!state.rom_valid||!state.game->is_loaded());
-  if (ImGui::Button(state.game_started?"RESUME GAME":"START GAME",ImVec2(240,52)))
-    start_or_resume_game(state);
-  ImGui::EndDisabled();
-  ImGui::SameLine();
-  if (ImGui::Button("QUIT",ImVec2(110,52))) state.running=false;
-  ImGui::SameLine();
-  ImGui::TextDisabled(state.rom_valid
-      ?"Ready. RESET starts a game; SELECT cycles the game mode."
-      :"Select and verify your Oink! dump to enable Start Game.");
 
   ImGui::End();
   ImGui::PopStyleVar(3);
