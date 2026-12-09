@@ -19,5 +19,9 @@
     "dynamic_exit_count": 14,
     "unsupported_opcode_count": 0
   },
-  "assets": {"raw_rom_included": false, "cartridge_data_embedded_as_cpp": true}
+  "assets": {
+    "raw_rom_included": false,
+    "cartridge_data_embedded_as_cpp": false,
+    "user_dump_required_at_launch": true
+  }
 }

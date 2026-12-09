@@ -1,54 +1,55 @@
 #include "launcher/game_api.hpp"
-
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
 #include <imgui_impl_sdlrenderer3.h>
-
 #include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <mutex>
 #include <string>
+#include <utility>
 
 #ifndef GAME_LAUNCHER_PROJECT_NAME
-#define GAME_LAUNCHER_PROJECT_NAME "AtariGame"
+#define GAME_LAUNCHER_PROJECT_NAME "Oink2600Recomp"
 #endif
 
 namespace {
-
-constexpr std::size_t kActionCount=18;
-constexpr std::size_t kGamepadActionCount=10;
-constexpr const char* kActionNames[kActionCount]={
+constexpr std::size_t kActionCount = 18;
+constexpr std::size_t kGamepadActionCount = 10;
+constexpr const char* kActionNames[kActionCount] = {
   "Joystick 1 Up","Joystick 1 Down","Joystick 1 Left","Joystick 1 Right","Joystick 1 Fire",
   "Joystick 2 Up","Joystick 2 Down","Joystick 2 Left","Joystick 2 Right","Joystick 2 Fire",
   "Paddle 1 Decrease","Paddle 1 Increase","Paddle 2 Decrease","Paddle 2 Increase",
   "Paddle 3 Decrease","Paddle 3 Increase","Paddle 4 Decrease","Paddle 4 Increase"
 };
-
-constexpr SDL_Scancode kDefaultKeys[kActionCount]={
+constexpr SDL_Scancode kDefaultKeys[kActionCount] = {
   SDL_SCANCODE_UP,SDL_SCANCODE_DOWN,SDL_SCANCODE_LEFT,SDL_SCANCODE_RIGHT,SDL_SCANCODE_SPACE,
   SDL_SCANCODE_W,SDL_SCANCODE_S,SDL_SCANCODE_A,SDL_SCANCODE_D,SDL_SCANCODE_F,
   SDL_SCANCODE_J,SDL_SCANCODE_L,SDL_SCANCODE_I,SDL_SCANCODE_K,
   SDL_SCANCODE_KP_4,SDL_SCANCODE_KP_6,SDL_SCANCODE_KP_8,SDL_SCANCODE_KP_2
 };
-
-constexpr SDL_GamepadButton kDefaultButtons[kActionCount]={
+// This must stay at 10 entries: Settings::buttons has 10 entries.
+constexpr SDL_GamepadButton kDefaultButtons[kGamepadActionCount] = {
   SDL_GAMEPAD_BUTTON_DPAD_UP,SDL_GAMEPAD_BUTTON_DPAD_DOWN,
   SDL_GAMEPAD_BUTTON_DPAD_LEFT,SDL_GAMEPAD_BUTTON_DPAD_RIGHT,
   SDL_GAMEPAD_BUTTON_SOUTH,SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER,
   SDL_GAMEPAD_BUTTON_LEFT_SHOULDER,SDL_GAMEPAD_BUTTON_BACK,
   SDL_GAMEPAD_BUTTON_START,SDL_GAMEPAD_BUTTON_EAST
 };
-
-constexpr SDL_GamepadAxis kDefaultPaddleAxes[4]={
+constexpr SDL_GamepadAxis kDefaultPaddleAxes[4] = {
   SDL_GAMEPAD_AXIS_LEFTX,SDL_GAMEPAD_AXIS_LEFTY,
   SDL_GAMEPAD_AXIS_RIGHTX,SDL_GAMEPAD_AXIS_RIGHTY
 };
+constexpr SDL_DialogFileFilter kRomFileFilters[] = {
+  {"Atari 2600 ROM files","a26;bin;rom"},{"All files","*"}
+};
 
 struct Settings {
-  bool integer_scale{true};
+  bool integer_scale{false};
   bool linear_filter{false};
   bool scanlines{false};
   bool fullscreen{false};
@@ -58,7 +59,12 @@ struct Settings {
   std::array<SDL_GamepadButton,kGamepadActionCount> buttons{};
   std::array<SDL_GamepadAxis,4> paddle_axes{};
 };
-
+struct FileDialogResult {
+  std::mutex mutex;
+  bool ready{false};
+  std::string path;
+  std::string error;
+};
 struct AppState {
   std::unique_ptr<recomp::Game> game;
   SDL_Window* window{};
@@ -73,27 +79,30 @@ struct AppState {
   int capture_key{-1};
   int capture_button{-1};
   bool running{true};
-  bool options_open{false};
+  bool in_game{false};
+  bool show_menu{true};
+  bool game_started{false};
   bool paused{false};
-  bool step_requested{false};
+  bool rom_valid{false};
+  std::string rom_path;
+  std::string rom_status{"No game dump selected."};
   std::string runtime_error;
   std::filesystem::path preferences_file;
+  FileDialogResult dialog_result;
 };
 
 std::filesystem::path preferences_path() {
-  char* base=SDL_GetPrefPath("GeneratedAtariGame",GAME_LAUNCHER_PROJECT_NAME);
+  char* base = SDL_GetPrefPath("OinkRecomp",GAME_LAUNCHER_PROJECT_NAME);
   if (!base) return {};
-  const auto result=std::filesystem::path(base)/"settings.ini";
+  const auto result = std::filesystem::path(base)/"settings.ini";
   SDL_free(base);
   return result;
 }
-
 void set_default_controls(Settings& settings) {
   std::copy(std::begin(kDefaultKeys),std::end(kDefaultKeys),settings.keys.begin());
   std::copy(std::begin(kDefaultButtons),std::end(kDefaultButtons),settings.buttons.begin());
   std::copy(std::begin(kDefaultPaddleAxes),std::end(kDefaultPaddleAxes),settings.paddle_axes.begin());
 }
-
 void save_settings(const AppState& state) {
   if (state.preferences_file.empty()) return;
   std::error_code ec;
@@ -105,7 +114,8 @@ void save_settings(const AppState& state) {
       << "scanlines=" << state.settings.scanlines << '\n'
       << "fullscreen=" << state.settings.fullscreen << '\n'
       << "muted=" << state.settings.muted << '\n'
-      << "volume=" << state.settings.volume << '\n';
+      << "volume=" << state.settings.volume << '\n'
+      << "game_file=" << state.rom_path << '\n';
   for (std::size_t i=0;i<state.settings.keys.size();++i)
     out << "key_" << i << '=' << static_cast<int>(state.settings.keys[i]) << '\n';
   for (std::size_t i=0;i<state.settings.buttons.size();++i)
@@ -113,10 +123,9 @@ void save_settings(const AppState& state) {
   for (std::size_t i=0;i<state.settings.paddle_axes.size();++i)
     out << "paddle_axis_" << i << '=' << static_cast<int>(state.settings.paddle_axes[i]) << '\n';
 }
-
 void load_settings(AppState& state) {
   set_default_controls(state.settings);
-  state.preferences_file=preferences_path();
+  state.preferences_file = preferences_path();
   std::ifstream in(state.preferences_file);
   std::string line;
   while (std::getline(in,line)) {
@@ -131,6 +140,7 @@ void load_settings(AppState& state) {
       else if (key=="fullscreen") state.settings.fullscreen=std::stoi(value)!=0;
       else if (key=="muted") state.settings.muted=std::stoi(value)!=0;
       else if (key=="volume") state.settings.volume=std::clamp(std::stof(value),0.0F,2.0F);
+      else if (key=="game_file") state.rom_path=value;
       else if (key.rfind("key_",0)==0) {
         const auto i=static_cast<std::size_t>(std::stoul(key.substr(4)));
         const auto v=std::stoi(value);
@@ -147,12 +157,9 @@ void load_settings(AppState& state) {
         if (i<state.settings.paddle_axes.size() && v>=0 && v<SDL_GAMEPAD_AXIS_COUNT)
           state.settings.paddle_axes[i]=static_cast<SDL_GamepadAxis>(v);
       }
-    } catch (...) {
-      // Invalid preference values leave the default in place.
-    }
+    } catch (...) {}
   }
 }
-
 const char* button_name(SDL_GamepadButton button) {
   switch (button) {
     case SDL_GAMEPAD_BUTTON_SOUTH:return "South";
@@ -172,59 +179,41 @@ const char* button_name(SDL_GamepadButton button) {
     default:return "Unmapped";
   }
 }
-
-const char* axis_name(SDL_GamepadAxis axis) {
-  switch (axis) {
-    case SDL_GAMEPAD_AXIS_LEFTX:return "Left Stick X";
-    case SDL_GAMEPAD_AXIS_LEFTY:return "Left Stick Y";
-    case SDL_GAMEPAD_AXIS_RIGHTX:return "Right Stick X";
-    case SDL_GAMEPAD_AXIS_RIGHTY:return "Right Stick Y";
-    case SDL_GAMEPAD_AXIS_LEFT_TRIGGER:return "Left Trigger";
-    case SDL_GAMEPAD_AXIS_RIGHT_TRIGGER:return "Right Trigger";
-    default:return "Unknown";
-  }
-}
-
 bool axis_negative(Sint16 value) { return value < -12000; }
 bool axis_positive(Sint16 value) { return value > 12000; }
-
 std::uint8_t axis_to_paddle(Sint16 value,SDL_GamepadAxis axis) {
-  if (axis==SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis==SDL_GAMEPAD_AXIS_RIGHT_TRIGGER) {
+  if (axis==SDL_GAMEPAD_AXIS_LEFT_TRIGGER || axis==SDL_GAMEPAD_AXIS_RIGHT_TRIGGER)
     return static_cast<std::uint8_t>(
-        (static_cast<std::uint32_t>(std::max<Sint16>(0,value))*255U)/32767U);
-  }
+      (static_cast<std::uint32_t>(std::max<Sint16>(0,value))*255U)/32767U);
   return static_cast<std::uint8_t>(
-      (static_cast<std::uint32_t>(static_cast<int>(value)+32768)*255U)/65535U);
+    (static_cast<std::uint32_t>(static_cast<int>(value)+32768)*255U)/65535U);
 }
-
 bool action_down(const AppState& state,std::size_t i) {
   return state.key_down[i] || (i<state.button_down.size() && state.button_down[i]);
 }
-
 recomp::InputState make_input(AppState& state) {
   recomp::InputState input;
   const auto* keys=SDL_GetKeyboardState(nullptr);
-  for (std::size_t i=0;i<kActionCount;++i) {
-    if (state.settings.keys[i]>=0 && state.settings.keys[i]<SDL_SCANCODE_COUNT)
-      state.key_down[i]=keys[state.settings.keys[i]]!=0;
+  if (keys) {
+    for (std::size_t i=0;i<kActionCount;++i)
+      if (state.settings.keys[i]>=0 && state.settings.keys[i]<SDL_SCANCODE_COUNT)
+        state.key_down[i]=keys[state.settings.keys[i]]!=0;
   }
-
-  const auto axis=[&state](SDL_GamepadAxis selected) -> Sint16 {
+  const auto axis=[&state](SDL_GamepadAxis selected)->Sint16 {
     return state.gamepad ? SDL_GetGamepadAxis(state.gamepad,selected) : 0;
   };
   auto& p0=input.joysticks[0];
   auto& p1=input.joysticks[1];
-  p0={action_down(state,0) || axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTY)),
-      action_down(state,1) || axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY)),
-      action_down(state,2) || axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX)),
-      action_down(state,3) || axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX)),
+  p0={action_down(state,0)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTY)),
+      action_down(state,1)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY)),
+      action_down(state,2)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX)),
+      action_down(state,3)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX)),
       action_down(state,4)};
-  p1={action_down(state,5) || axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
-      action_down(state,6) || axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
-      action_down(state,7) || axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
-      action_down(state,8) || axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
+  p1={action_down(state,5)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
+      action_down(state,6)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
+      action_down(state,7)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
+      action_down(state,8)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
       action_down(state,9)};
-
   if (state.gamepad) {
     for (std::size_t i=0;i<state.settings.paddle_axes.size();++i) {
       const auto selected=state.settings.paddle_axes[i];
@@ -232,148 +221,387 @@ recomp::InputState make_input(AppState& state) {
     }
   }
   for (std::size_t i=0;i<4;++i) {
-    const auto decrease=10U+i*2U;
-    const auto increase=decrease+1U;
-    if (state.key_down[decrease] && !state.key_down[increase] && state.paddle_values[i]>0)
+    const auto decrease=10U+i*2U, increase=11U+i*2U;
+    if (state.key_down[decrease]&&!state.key_down[increase]&&state.paddle_values[i]>0)
       --state.paddle_values[i];
-    if (state.key_down[increase] && !state.key_down[decrease] && state.paddle_values[i]<255)
+    if (state.key_down[increase]&&!state.key_down[decrease]&&state.paddle_values[i]<255)
       ++state.paddle_values[i];
   }
   input.paddles=state.paddle_values;
   input.paddle_fire={p0.fire,p1.fire};
-  input.reset_pressed=keys[SDL_SCANCODE_F2]!=0;
-  input.select_pressed=keys[SDL_SCANCODE_TAB]!=0;
-  input.color_pressed=keys[SDL_SCANCODE_F1]!=0;
+  input.reset_pressed=keys&&keys[SDL_SCANCODE_F2]!=0;
+  input.select_pressed=keys&&keys[SDL_SCANCODE_TAB]!=0;
+  input.color_pressed=keys&&keys[SDL_SCANCODE_F1]!=0;
   return input;
 }
 
-void draw_options(AppState& state) {
-  if (!state.options_open) return;
-  ImGui::SetNextWindowSize(ImVec2(520,650),ImGuiCond_FirstUseEver);
-  if (!ImGui::Begin("Game Options",&state.options_open)) {
-    ImGui::End();
+void SDLCALL rom_file_selected(void* userdata,const char* const* filelist,int) {
+  auto* result=static_cast<FileDialogResult*>(userdata);
+  if (!result) return;
+  std::lock_guard lock(result->mutex);
+  if (!filelist) {
+    result->error=SDL_GetError();
+    result->path.clear();
+  } else if (filelist[0]) {
+    result->path=filelist[0];
+    result->error.clear();
+  } else {
+    result->path.clear();
+    result->error.clear();
+  }
+  result->ready=true;
+}
+void request_rom_file(AppState& state) {
+  SDL_ShowOpenFileDialog(&rom_file_selected,&state.dialog_result,state.window,
+    kRomFileFilters,static_cast<int>(std::size(kRomFileFilters)),
+    state.rom_path.empty()?nullptr:state.rom_path.c_str(),false);
+}
+void process_file_dialog_result(AppState& state) {
+  std::string selected_path,dialog_error;
+  {
+    std::lock_guard lock(state.dialog_result.mutex);
+    if (!state.dialog_result.ready) return;
+    selected_path.swap(state.dialog_result.path);
+    dialog_error.swap(state.dialog_result.error);
+    state.dialog_result.ready=false;
+  }
+  if (!dialog_error.empty()) {
+    state.rom_status="The file picker failed: "+dialog_error;
     return;
   }
-
-  if (ImGui::CollapsingHeader("Display",ImGuiTreeNodeFlags_DefaultOpen)) {
-    if (ImGui::Checkbox("Integer scaling",&state.settings.integer_scale)) save_settings(state);
-    if (ImGui::Checkbox("Smooth pixel filtering",&state.settings.linear_filter)) {
-      if (state.texture) SDL_SetTextureScaleMode(
-          state.texture,state.settings.linear_filter?SDL_SCALEMODE_LINEAR:SDL_SCALEMODE_NEAREST);
-      save_settings(state);
-    }
-    if (ImGui::Checkbox("Scanline overlay",&state.settings.scanlines)) save_settings(state);
-    if (ImGui::Checkbox("Fullscreen",&state.settings.fullscreen)) {
-      SDL_SetWindowFullscreen(state.window,state.settings.fullscreen);
-      save_settings(state);
-    }
+  if (!selected_path.empty()) {
+    state.rom_path=selected_path;
+    state.rom_valid=state.game->load_game_file(std::filesystem::u8path(selected_path));
+    state.rom_status=state.rom_valid
+      ? "Verified. This dump matches the native Oink! build."
+      : std::string(state.game->last_error());
+    state.game_started=false;
+    state.runtime_error.clear();
+    save_settings(state);
   }
-
-  if (ImGui::CollapsingHeader("Audio",ImGuiTreeNodeFlags_DefaultOpen)) {
-    if (ImGui::Checkbox("Mute", &state.settings.muted)) save_settings(state);
-    if (ImGui::SliderFloat("Volume",&state.settings.volume,0.0F,2.0F,"%.2f")) save_settings(state);
+}
+void load_saved_rom(AppState& state) {
+  if (state.rom_path.empty()) return;
+  state.rom_valid=state.game->load_game_file(std::filesystem::u8path(state.rom_path));
+  state.rom_status=state.rom_valid
+    ? "Verified. Your saved dump path is ready."
+    : std::string(state.game->last_error());
+}
+void apply_fullscreen(AppState& state) {
+  SDL_SetWindowFullscreen(state.window,state.settings.fullscreen);
+}
+void draw_video_settings(AppState& state) {
+  ImGui::TextWrapped("The game is presented in a corrected 4:3 view. Nearest-neighbour scaling keeps the original pixels crisp.");
+  if (ImGui::Checkbox("Integer scaling",&state.settings.integer_scale)) save_settings(state);
+  if (ImGui::Checkbox("Smooth pixel filtering",&state.settings.linear_filter)) {
+    if (state.texture) SDL_SetTextureScaleMode(state.texture,
+      state.settings.linear_filter?SDL_SCALEMODE_LINEAR:SDL_SCALEMODE_NEAREST);
+    save_settings(state);
   }
-
-  if (ImGui::CollapsingHeader("Keyboard remapping")) {
+  if (ImGui::Checkbox("Scanline overlay",&state.settings.scanlines)) save_settings(state);
+  if (ImGui::Checkbox("Fullscreen",&state.settings.fullscreen)) {
+    apply_fullscreen(state);
+    save_settings(state);
+  }
+}
+void draw_audio_settings(AppState& state) {
+  if (ImGui::Checkbox("Mute game audio",&state.settings.muted)) save_settings(state);
+  if (ImGui::SliderFloat("Volume",&state.settings.volume,0.0F,2.0F,"%.0f%%"))
+    save_settings(state);
+}
+void draw_controls(AppState& state) {
+  ImGui::TextWrapped("Choose a binding, then press the new key or controller button.");
+  if (state.gamepad) ImGui::Text("Controller detected: %s",SDL_GetGamepadName(state.gamepad));
+  else ImGui::TextDisabled("No SDL-mapped controller detected. Keyboard controls are ready.");
+  if (ImGui::BeginTable("oink_bindings",3,
+      ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)) {
+    ImGui::TableSetupColumn("Action",ImGuiTableColumnFlags_WidthStretch,1.2F);
+    ImGui::TableSetupColumn("Keyboard",ImGuiTableColumnFlags_WidthStretch,1.0F);
+    ImGui::TableSetupColumn("Gamepad",ImGuiTableColumnFlags_WidthStretch,1.0F);
+    ImGui::TableHeadersRow();
     for (std::size_t i=0;i<kActionCount;++i) {
-      ImGui::PushID(static_cast<int>(i));
+      ImGui::TableNextRow();
+      ImGui::TableSetColumnIndex(0);
       ImGui::TextUnformatted(kActionNames[i]);
-      ImGui::SameLine(220);
+      ImGui::TableSetColumnIndex(1);
+      ImGui::PushID(static_cast<int>(i));
       const auto* key_name=SDL_GetScancodeName(state.settings.keys[i]);
-      const std::string label=state.capture_key==static_cast<int>(i)
-          ? "Press a key..." : (key_name[0] ? key_name : "Unmapped");
-      if (ImGui::Button(label.c_str(),ImVec2(180,0))) {
+      const std::string key_label=state.capture_key==static_cast<int>(i)
+        ? "Press a key..." : (key_name[0]?key_name:"Unmapped");
+      if (ImGui::Button(key_label.c_str(),ImVec2(-1,32))) {
         state.capture_key=static_cast<int>(i);
         state.capture_button=-1;
       }
       ImGui::PopID();
-    }
-  }
-
-  if (ImGui::CollapsingHeader("Controller remapping")) {
-    for (std::size_t i=0;i<state.settings.buttons.size();++i) {
-      ImGui::PushID(static_cast<int>(100+i));
-      ImGui::TextUnformatted(kActionNames[i]);
-      ImGui::SameLine(220);
-      const std::string label=state.capture_button==static_cast<int>(i)
+      ImGui::TableSetColumnIndex(2);
+      if (i<kGamepadActionCount) {
+        ImGui::PushID(static_cast<int>(100+i));
+        const std::string button_label=state.capture_button==static_cast<int>(i)
           ? "Press a button..." : button_name(state.settings.buttons[i]);
-      if (ImGui::Button(label.c_str(),ImVec2(180,0))) {
-        state.capture_button=static_cast<int>(i);
-        state.capture_key=-1;
-      }
-      ImGui::PopID();
+        if (ImGui::Button(button_label.c_str(),ImVec2(-1,32))) {
+          state.capture_button=static_cast<int>(i);
+          state.capture_key=-1;
+        }
+        ImGui::PopID();
+      } else ImGui::TextDisabled("Keyboard / analog");
     }
-    ImGui::Separator();
-    const char* axes[]={"Left Stick X","Left Stick Y","Right Stick X","Right Stick Y",
-                        "Left Trigger","Right Trigger"};
-    for (std::size_t i=0;i<4;++i) {
-      ImGui::PushID(static_cast<int>(300+i));
-      ImGui::Text("Paddle %zu axis",i+1);
-      ImGui::SameLine(220);
-      int selected=static_cast<int>(state.settings.paddle_axes[i]);
-      if (ImGui::Combo("##paddle-axis",&selected,axes,SDL_GAMEPAD_AXIS_COUNT)) {
-        state.settings.paddle_axes[i]=static_cast<SDL_GamepadAxis>(selected);
-        save_settings(state);
-      }
-      ImGui::PopID();
+    ImGui::EndTable();
+  }
+  ImGui::Spacing();
+  ImGui::TextUnformatted("Analog paddle axes");
+  const char* axes[]={"Left Stick X","Left Stick Y","Right Stick X","Right Stick Y",
+                      "Left Trigger","Right Trigger"};
+  for (std::size_t i=0;i<state.settings.paddle_axes.size();++i) {
+    ImGui::PushID(static_cast<int>(300+i));
+    ImGui::Text("Paddle %zu",i+1);
+    ImGui::SameLine(150);
+    int selected=static_cast<int>(state.settings.paddle_axes[i]);
+    if (ImGui::Combo("##paddle_axis",&selected,axes,SDL_GAMEPAD_AXIS_COUNT)) {
+      state.settings.paddle_axes[i]=static_cast<SDL_GamepadAxis>(selected);
+      save_settings(state);
     }
+    ImGui::PopID();
   }
-
-  if (ImGui::CollapsingHeader("Game actions")) {
-    if (ImGui::Button("Reset game")) { state.game->reset(); state.runtime_error.clear(); state.paused=false; }
-    ImGui::SameLine();
-    if (ImGui::Button(state.paused ? "Resume" : "Pause")) state.paused=!state.paused;
-    ImGui::SameLine();
-    if (ImGui::Button("Step frame")) state.step_requested=true;
-    ImGui::TextDisabled("Save states and rewind are not available in this generated runtime yet.");
-  }
-
-  if (!state.runtime_error.empty()) {
-    ImGui::Separator();
-    ImGui::TextColored(ImVec4(1.0F,0.35F,0.25F,1.0F),"%s",state.runtime_error.c_str());
-  }
-  if (ImGui::Button("Restore default controls")) {
+  ImGui::Spacing();
+  if (ImGui::Button("Restore default controls",ImVec2(240,40))) {
     set_default_controls(state.settings);
     state.key_down.fill(false);
     state.button_down.fill(false);
     state.paddle_values.fill(128);
+    state.capture_key=-1;
+    state.capture_button=-1;
     save_settings(state);
   }
-  ImGui::End();
+}
+void start_or_resume_game(AppState& state) {
+  if (!state.rom_valid||!state.game->is_loaded()) return;
+  if (!state.game_started) {
+    state.game->reset();
+    state.game_started=true;
+    state.runtime_error.clear();
+  }
+  state.paused=false;
+  state.in_game=true;
+  state.show_menu=false;
 }
 
+void draw_launcher_menu(AppState& state) {
+  auto& io=ImGui::GetIO();
+  ImGui::SetNextWindowPos(ImVec2(0,0),ImGuiCond_Always);
+  ImGui::SetNextWindowSize(io.DisplaySize,ImGuiCond_Always);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0.0F);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(34,26));
+  const auto flags=ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|
+    ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoBringToFrontOnFocus;
+  ImGui::Begin("##oink_launcher_root",nullptr,flags);
+  ImGui::TextColored(ImVec4(1.0F,0.78F,0.28F,1.0F),"OINK!");
+  ImGui::SameLine();
+  ImGui::TextDisabled("ATARI 2600 RECOMP");
+  ImGui::Separator();
+  ImGui::TextWrapped("Your game, your dump, your settings. Choose the original game file before starting.");
+  ImGui::Spacing();
+
+  if (ImGui::BeginTabBar("oink_setup_tabs",ImGuiTabBarFlags_FittingPolicyScroll)) {
+    if (ImGui::BeginTabItem("Game setup")) {
+      ImGui::Spacing();
+      ImGui::TextUnformatted("GAME DUMP");
+      ImGui::TextWrapped("Select your own legally obtained Oink! (USA) Atari 2600 cartridge dump. This build contains native game code, not the copyrighted ROM data.");
+      ImGui::Spacing();
+      if (ImGui::Button("CHOOSE GAME DUMP...",ImVec2(270,48))) request_rom_file(state);
+      ImGui::SameLine();
+      ImGui::TextColored(state.rom_valid?ImVec4(0.35F,0.90F,0.48F,1.0F):
+        ImVec4(1.0F,0.66F,0.26F,1.0F),state.rom_valid?"DUMP VERIFIED":"DUMP REQUIRED");
+      if (!state.rom_path.empty()) {
+        ImGui::Spacing();
+        ImGui::TextWrapped("Selected file: %s",state.rom_path.c_str());
+      }
+      ImGui::Spacing();
+      ImGui::TextColored(state.rom_valid?ImVec4(0.35F,0.90F,0.48F,1.0F):
+        ImVec4(1.0F,0.47F,0.36F,1.0F),"%s",state.rom_status.c_str());
+      ImGui::Spacing();
+      ImGui::BulletText("Expected format: raw Atari 2600 .a26, .bin, or .rom file");
+      ImGui::BulletText("Expected size: 4,096 bytes");
+      ImGui::BulletText("The SHA-256 is checked; another game or revision is rejected.");
+      ImGui::TextDisabled("Expected SHA-256: 16c0c373238d0886c442a713f61883e1bbaf00769d190bf42c33f229c08695d6");
+      if (state.game_started)
+        ImGui::TextWrapped("Your current game session is paused while the launcher is open. Resume it below.");
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Controls")) {
+      ImGui::Spacing();
+      draw_controls(state);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Video")) {
+      ImGui::Spacing();
+      draw_video_settings(state);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("Audio")) {
+      ImGui::Spacing();
+      draw_audio_settings(state);
+      ImGui::EndTabItem();
+    }
+    if (ImGui::BeginTabItem("About")) {
+      ImGui::Spacing();
+      ImGui::TextWrapped("Oink! Atari 2600 Recomp is a native recompilation of one specific cartridge. It is not a general-purpose emulator and does not include the original game dump.");
+      ImGui::TextWrapped("The generated native blocks are tied to the exact ROM revision. Your selected dump path is saved locally so you normally only need to choose it once.");
+      ImGui::Spacing();
+      ImGui::TextDisabled("Keyboard defaults: Player 1 = arrows + Space; Player 2 = WASD + F.");
+      ImGui::TextDisabled("Paddles: J/L, I/K, keypad 4/6, and keypad 8/2.");
+      ImGui::TextDisabled("F2 resets; F11 toggles fullscreen; Escape returns to this menu.");
+      ImGui::EndTabItem();
+    }
+    ImGui::EndTabBar();
+  }
+  ImGui::Spacing();
+  ImGui::Separator();
+  ImGui::Spacing();
+  ImGui::BeginDisabled(!state.rom_valid||!state.game->is_loaded());
+  if (ImGui::Button(state.game_started?"RESUME GAME":"START GAME",ImVec2(250,54)))
+    start_or_resume_game(state);
+  ImGui::EndDisabled();
+  ImGui::SameLine();
+  if (ImGui::Button("QUIT",ImVec2(130,54))) state.running=false;
+  if (!state.rom_valid) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("Select and verify your Oink! dump to unlock Start Game.");
+  }
+  ImGui::End();
+  ImGui::PopStyleVar(2);
+}
+
+void draw_game_hud(AppState& state) {
+  ImGui::SetNextWindowPos(ImVec2(18,18),ImGuiCond_Always);
+  ImGui::SetNextWindowBgAlpha(0.82F);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,8.0F);
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(14,10));
+  ImGui::Begin("##oink_game_hud",nullptr,ImGuiWindowFlags_AlwaysAutoResize|
+    ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
+  ImGui::TextColored(ImVec4(1.0F,0.78F,0.28F,1.0F),"OINK!");
+  ImGui::SameLine();
+  if (ImGui::Button("Launcher / Settings")) {
+    state.in_game=false;
+    state.paused=true;
+    state.show_menu=true;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button(state.paused?"Resume":"Pause")) state.paused=!state.paused;
+  ImGui::SameLine();
+  if (ImGui::Button("Reset")) {
+    state.game->reset();
+    state.runtime_error.clear();
+    state.paused=false;
+  }
+  if (state.paused) ImGui::TextUnformatted("PAUSED");
+  if (!state.runtime_error.empty())
+    ImGui::TextColored(ImVec4(1.0F,0.35F,0.25F,1.0F),"%s",state.runtime_error.c_str());
+  ImGui::End();
+  ImGui::PopStyleVar(2);
+}
+
+void render_game(AppState& state,SDL_Renderer* renderer) {
+  SDL_SetRenderDrawColor(renderer,0,0,0,255);
+  SDL_RenderClear(renderer);
+  if (!state.in_game) return;
+  const auto frame=state.game->video_frame();
+  if (frame.width==0||frame.height==0||
+      frame.argb_pixels.size()<static_cast<std::size_t>(frame.width)*frame.height) return;
+  if (!state.texture||state.texture_width!=frame.width||state.texture_height!=frame.height) {
+    if (state.texture) SDL_DestroyTexture(state.texture);
+    state.texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
+      SDL_TEXTUREACCESS_STREAMING,static_cast<int>(frame.width),static_cast<int>(frame.height));
+    state.texture_width=frame.width;
+    state.texture_height=frame.height;
+  }
+  if (!state.texture) return;
+  if (!SDL_UpdateTexture(state.texture,nullptr,frame.argb_pixels.data(),
+      frame.pitch_bytes?static_cast<int>(frame.pitch_bytes):
+        static_cast<int>(frame.width*sizeof(std::uint32_t))) return;
+  SDL_SetTextureScaleMode(state.texture,
+    state.settings.linear_filter?SDL_SCALEMODE_LINEAR:SDL_SCALEMODE_NEAREST);
+  int output_width=0,output_height=0;
+  if (!SDL_GetRenderOutputSize(renderer,&output_width,&output_height)) return;
+  constexpr float display_aspect=4.0F/3.0F;
+  float width=static_cast<float>(output_width);
+  float height=width/display_aspect;
+  if (height>static_cast<float>(output_height)) {
+    height=static_cast<float>(output_height);
+    width=height*display_aspect;
+  }
+  if (state.settings.integer_scale) {
+    const float vertical_scale=static_cast<float>(output_height)/static_cast<float>(frame.height);
+    const float horizontal_scale=static_cast<float>(output_width)/
+      (static_cast<float>(frame.width)*1.6F);
+    const float scale=std::floor(std::min(vertical_scale,horizontal_scale));
+    if (scale>=1.0F) {
+      height=static_cast<float>(frame.height)*scale;
+      width=static_cast<float>(frame.width)*1.6F*scale;
+    }
+  }
+  const SDL_FRect destination{
+    (static_cast<float>(output_width)-width)*0.5F,
+    (static_cast<float>(output_height)-height)*0.5F,width,height
+  };
+  SDL_RenderTexture(renderer,state.texture,nullptr,&destination);
+  if (state.settings.scanlines) {
+    SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_BLEND);
+    SDL_SetRenderDrawColor(renderer,0,0,0,72);
+    for (float y=destination.y;y<destination.y+destination.h;y+=2.0F) {
+      const SDL_FRect line{destination.x,y,destination.w,1.0F};
+      SDL_RenderFillRect(renderer,&line);
+    }
+    SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_NONE);
+  }
+}
 } // namespace
 
 int main() {
-  if (!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMEPAD)) return 1;
+  if (!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMEPAD)) {
+    SDL_Log("SDL initialization failed: %s",SDL_GetError());
+    return 1;
+  }
   auto game=recomp::create_game();
   if (!game) {
     SDL_Log("Generated game factory returned no game instance.");
     SDL_Quit();
     return 1;
   }
-
-  SDL_Window* window=SDL_CreateWindow(
-      GAME_LAUNCHER_PROJECT_NAME,960,720,
-      SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);
-  if (!window) { SDL_Quit(); return 1; }
+  SDL_Window* window=SDL_CreateWindow("Oink! - Atari 2600 Recomp",1280,820,
+    SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);
+  if (!window) {
+    SDL_Log("Window creation failed: %s",SDL_GetError());
+    SDL_Quit();
+    return 1;
+  }
+  SDL_SetWindowMinimumSize(window,1024,680);
   SDL_Renderer* renderer=SDL_CreateRenderer(window,nullptr);
   if (!renderer) {
+    SDL_Log("Renderer creation failed: %s",SDL_GetError());
     SDL_DestroyWindow(window);
     SDL_Quit();
     return 1;
   }
-
   const SDL_AudioSpec audio_spec{SDL_AUDIO_F32,1,48000};
   SDL_AudioStream* audio=SDL_OpenAudioDeviceStream(
-      SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&audio_spec,nullptr,nullptr);
+    SDL_AUDIO_DEVICE_DEFAULT_PLAYBACK,&audio_spec,nullptr,nullptr);
   if (audio) SDL_ResumeAudioStreamDevice(audio);
 
   IMGUI_CHECKVERSION();
   ImGui::CreateContext();
   ImGui::StyleColorsDark();
-  ImGui::GetIO().ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
-  if (!ImGui_ImplSDL3_InitForSDLRenderer(window,renderer) ||
+  auto& io=ImGui::GetIO();
+  io.ConfigFlags|=ImGuiConfigFlags_NavEnableKeyboard;
+  io.FontGlobalScale=1.3F;
+  auto& style=ImGui::GetStyle();
+  style.ScaleAllSizes(1.25F);
+  style.WindowRounding=10.0F;
+  style.FrameRounding=6.0F;
+  style.GrabRounding=6.0F;
+  style.WindowBorderSize=0.0F;
+  style.FramePadding=ImVec2(12,9);
+  style.ItemSpacing=ImVec2(12,10);
+  if (!ImGui_ImplSDL3_InitForSDLRenderer(window,renderer)||
       !ImGui_ImplSDLRenderer3_Init(renderer)) {
     ImGui::DestroyContext();
     if (audio) SDL_DestroyAudioStream(audio);
@@ -387,11 +615,13 @@ int main() {
   state.game=std::move(game);
   state.window=window;
   load_settings(state);
-  if (state.settings.fullscreen) SDL_SetWindowFullscreen(window,true);
-  int count=0;
-  SDL_JoystickID* ids=SDL_GetGamepads(&count);
-  if (ids && count>0) state.gamepad=SDL_OpenGamepad(ids[0]);
-  SDL_free(ids);
+  if (state.settings.fullscreen) apply_fullscreen(state);
+  load_saved_rom(state);
+
+  int gamepad_count=0;
+  SDL_JoystickID* gamepad_ids=SDL_GetGamepads(&gamepad_count);
+  if (gamepad_ids&&gamepad_count>0) state.gamepad=SDL_OpenGamepad(gamepad_ids[0]);
+  SDL_free(gamepad_ids);
 
   Uint64 next_frame=SDL_GetTicksNS();
   constexpr Uint64 frame_period=1000000000ULL/60ULL;
@@ -400,41 +630,49 @@ int main() {
     while (SDL_PollEvent(&event)) {
       ImGui_ImplSDL3_ProcessEvent(&event);
       if (event.type==SDL_EVENT_QUIT) state.running=false;
-      if (event.type==SDL_EVENT_KEY_DOWN && !event.key.repeat) {
+      if (event.type==SDL_EVENT_KEY_DOWN&&!event.key.repeat) {
         if (state.capture_key>=0) {
           state.settings.keys[static_cast<std::size_t>(state.capture_key)]=event.key.scancode;
           state.capture_key=-1;
           state.key_down.fill(false);
           save_settings(state);
         } else {
-          if (event.key.key==SDLK_ESCAPE) state.options_open=!state.options_open;
-          if (event.key.key==SDLK_F2) { state.game->reset(); state.runtime_error.clear(); state.paused=false; }
-          if (event.key.key==SDLK_F11) {
+          if (event.key.key==SDLK_ESCAPE&&state.in_game) {
+            state.in_game=false;
+            state.paused=true;
+            state.show_menu=true;
+          } else if (event.key.key==SDLK_F2&&state.game->is_loaded()) {
+            state.game->reset();
+            state.runtime_error.clear();
+            state.paused=false;
+          } else if (event.key.key==SDLK_F11) {
             state.settings.fullscreen=!state.settings.fullscreen;
-            SDL_SetWindowFullscreen(window,state.settings.fullscreen);
+            apply_fullscreen(state);
             save_settings(state);
           }
         }
       }
-      if (event.type==SDL_EVENT_KEY_UP || event.type==SDL_EVENT_KEY_DOWN) {
+      if (event.type==SDL_EVENT_KEY_UP||event.type==SDL_EVENT_KEY_DOWN) {
         if (state.capture_key<0) {
           const bool pressed=event.type==SDL_EVENT_KEY_DOWN;
           for (std::size_t i=0;i<kActionCount;++i)
             if (state.settings.keys[i]==event.key.scancode) state.key_down[i]=pressed;
         }
       }
-      if (event.type==SDL_EVENT_GAMEPAD_ADDED && state.gamepad==nullptr) {
+      if (event.type==SDL_EVENT_GAMEPAD_ADDED&&state.gamepad==nullptr) {
         state.gamepad=SDL_OpenGamepad(event.gdevice.which);
-      } else if (event.type==SDL_EVENT_GAMEPAD_REMOVED && state.gamepad &&
+        state.button_down.fill(false);
+      } else if (event.type==SDL_EVENT_GAMEPAD_REMOVED&&state.gamepad&&
                  SDL_GetGamepadID(state.gamepad)==event.gdevice.which) {
         SDL_CloseGamepad(state.gamepad);
         state.gamepad=nullptr;
         state.button_down.fill(false);
-      } else if (event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN ||
-                 event.type==SDL_EVENT_GAMEPAD_BUTTON_UP) {
+      } else if ((event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN||
+                  event.type==SDL_EVENT_GAMEPAD_BUTTON_UP)&&state.gamepad&&
+                 event.gbutton.which==SDL_GetGamepadID(state.gamepad)) {
         const bool pressed=event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN;
         const auto button=static_cast<SDL_GamepadButton>(event.gbutton.button);
-        if (pressed && state.capture_button>=0) {
+        if (pressed&&state.capture_button>=0) {
           state.settings.buttons[static_cast<std::size_t>(state.capture_button)]=button;
           state.capture_button=-1;
           state.button_down.fill(false);
@@ -446,98 +684,35 @@ int main() {
       }
     }
 
+    process_file_dialog_result(state);
     const Uint64 now=SDL_GetTicksNS();
-    if (!state.paused && now>=next_frame) {
-      auto input=make_input(state);
+    if (state.in_game&&!state.paused&&now>=next_frame) {
+      const auto input=make_input(state);
       state.game->run_frame(input);
       if (audio) {
         auto samples=state.game->take_audio_samples();
         if (state.settings.muted) std::fill(samples.begin(),samples.end(),0.0F);
-        else for (auto& sample:samples) sample=std::clamp(sample*state.settings.volume,-1.0F,1.0F);
-        if (!samples.empty()) SDL_PutAudioStreamData(
-            audio,samples.data(),static_cast<int>(samples.size()*sizeof(float)));
+        else for (auto& sample:samples)
+          sample=std::clamp(sample*state.settings.volume,-1.0F,1.0F);
+        if (!samples.empty())
+          SDL_PutAudioStreamData(audio,samples.data(),
+            static_cast<int>(samples.size()*sizeof(float)));
       }
       if (!state.game->last_error().empty()) {
         state.runtime_error=std::string(state.game->last_error());
         state.paused=true;
+        state.in_game=false;
+        state.show_menu=true;
       }
       next_frame=now+frame_period;
-    } else if (state.step_requested) {
-      const auto input=make_input(state);
-      state.game->run_frame(input);
-      state.step_requested=false;
-      if (!state.game->last_error().empty()) {
-        state.runtime_error=std::string(state.game->last_error());
-        state.paused=true;
-      }
     }
 
-    const auto frame=state.game->video_frame();
-    if (frame.width>0 && frame.height>0 && frame.argb_pixels.size()>=
-        static_cast<std::size_t>(frame.width)*frame.height) {
-      if (!state.texture || state.texture_width!=frame.width || state.texture_height!=frame.height) {
-        if (state.texture) SDL_DestroyTexture(state.texture);
-        state.texture=SDL_CreateTexture(renderer,SDL_PIXELFORMAT_ARGB8888,
-            SDL_TEXTUREACCESS_STREAMING,static_cast<int>(frame.width),
-            static_cast<int>(frame.height));
-        state.texture_width=frame.width;
-        state.texture_height=frame.height;
-        if (state.texture) SDL_SetTextureScaleMode(
-            state.texture,state.settings.linear_filter?SDL_SCALEMODE_LINEAR:SDL_SCALEMODE_NEAREST);
-      }
-      if (state.texture) {
-        SDL_UpdateTexture(state.texture,nullptr,frame.argb_pixels.data(),
-            frame.pitch_bytes?static_cast<int>(frame.pitch_bytes):
-              static_cast<int>(frame.width*sizeof(std::uint32_t)));
-        SDL_SetRenderDrawColor(renderer,0,0,0,255);
-        SDL_RenderClear(renderer);
-        int output_width=0,output_height=0;
-        SDL_GetRenderOutputSize(renderer,&output_width,&output_height);
-        const float aspect=static_cast<float>(frame.width)/static_cast<float>(frame.height);
-        float width=static_cast<float>(output_width);
-        float height=width/aspect;
-        if (height>static_cast<float>(output_height)) {
-          height=static_cast<float>(output_height);
-          width=height*aspect;
-        }
-        if (state.settings.integer_scale) {
-          const int scale=std::max(1,std::min(output_width/static_cast<int>(frame.width),
-                                             output_height/static_cast<int>(frame.height)));
-          width=static_cast<float>(frame.width*static_cast<std::uint32_t>(scale));
-          height=static_cast<float>(frame.height*static_cast<std::uint32_t>(scale));
-        }
-        const SDL_FRect destination{
-          (static_cast<float>(output_width)-width)*0.5F,
-          (static_cast<float>(output_height)-height)*0.5F,width,height};
-        SDL_RenderTexture(renderer,state.texture,nullptr,&destination);
-        if (state.settings.scanlines) {
-          SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_BLEND);
-          SDL_SetRenderDrawColor(renderer,0,0,0,72);
-          for (float y=destination.y;y<destination.y+destination.h;y+=2.0F) {
-            const SDL_FRect line{destination.x,y,destination.w,1.0F};
-            SDL_RenderFillRect(renderer,&line);
-          }
-          SDL_SetRenderDrawBlendMode(renderer,SDL_BLENDMODE_NONE);
-        }
-      }
-    } else {
-      SDL_SetRenderDrawColor(renderer,0,0,0,255);
-      SDL_RenderClear(renderer);
-    }
-
+    render_game(state,renderer);
     ImGui_ImplSDL3_NewFrame();
     ImGui_ImplSDLRenderer3_NewFrame();
     ImGui::NewFrame();
-    ImGui::SetNextWindowPos(ImVec2(12,12),ImGuiCond_FirstUseEver);
-    ImGui::Begin("Game",nullptr,ImGuiWindowFlags_AlwaysAutoResize);
-    ImGui::TextUnformatted(GAME_LAUNCHER_PROJECT_NAME);
-    ImGui::SameLine();
-    if (ImGui::Button("Options (Esc)")) state.options_open=true;
-    if (state.paused) ImGui::TextUnformatted("Paused");
-    if (!state.runtime_error.empty())
-      ImGui::TextColored(ImVec4(1.0F,0.3F,0.2F,1.0F),"%s",state.runtime_error.c_str());
-    ImGui::End();
-    draw_options(state);
+    if (state.show_menu) draw_launcher_menu(state);
+    else if (state.in_game) draw_game_hud(state);
     ImGui::Render();
     ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(),renderer);
     SDL_RenderPresent(renderer);
