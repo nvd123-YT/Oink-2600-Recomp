@@ -79,6 +79,9 @@ struct AppState {
   std::uint32_t texture_height{};
   Settings settings;
   std::array<bool,kActionCount> key_down{};
+  // Preserve a tap until one emulated frame consumes it. SDL can deliver a
+  // down+up pair between two 60 Hz game frames, which held-state alone loses.
+  std::array<bool,kActionCount> action_pressed_latch{};
   std::array<bool,kGamepadActionCount> button_down{};
   std::array<std::uint8_t,4> paddle_values{128,128,128,128};
   int capture_key{-1};
@@ -213,7 +216,7 @@ bool action_down(const AppState& state,std::size_t i,const bool* keyboard_state)
   const auto scancode=state.settings.keys[i];
   const bool polled_key=keyboard_state && scancode>SDL_SCANCODE_UNKNOWN &&
       scancode<SDL_SCANCODE_COUNT && keyboard_state[scancode];
-  const bool keyboard=state.key_down[i]||polled_key;
+  const bool keyboard=state.key_down[i]||polled_key||state.action_pressed_latch[i];
   const bool gamepad=i<state.settings.buttons.size() &&
       (state.button_down[i] || (state.gamepad &&
        SDL_GetGamepadButton(state.gamepad,state.settings.buttons[i])));
@@ -850,8 +853,12 @@ int main() {
       if (event.type==SDL_EVENT_KEY_UP||event.type==SDL_EVENT_KEY_DOWN) {
         if (state.capture_key<0) {
           const bool pressed=event.type==SDL_EVENT_KEY_DOWN;
-          for (std::size_t i=0;i<kActionCount;++i)
-            if (state.settings.keys[i]==event.key.scancode) state.key_down[i]=pressed;
+          for (std::size_t i=0;i<kActionCount;++i) {
+            if (state.settings.keys[i]!=event.key.scancode) continue;
+            state.key_down[i]=pressed;
+            if (pressed&&state.in_game&&!state.paused)
+              state.action_pressed_latch[i]=true;
+          }
         }
       }
       if (event.type==SDL_EVENT_WINDOW_FOCUS_LOST) {
@@ -892,6 +899,10 @@ int main() {
             static_cast<int>(event.jbutton.button);
           state.capture_joystick_button=-1;
           save_settings(state);
+        } else if (state.in_game&&!state.paused) {
+          for (std::size_t i=0;i<state.settings.joystick_buttons.size();++i)
+            if (state.settings.joystick_buttons[i]==static_cast<int>(event.jbutton.button))
+              state.action_pressed_latch[i]=true;
         }
       } else if ((event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN||
                   event.type==SDL_EVENT_GAMEPAD_BUTTON_UP)&&state.gamepad&&
@@ -904,8 +915,12 @@ int main() {
           state.button_down.fill(false);
           save_settings(state);
         } else {
-          for (std::size_t i=0;i<state.settings.buttons.size();++i)
-            if (state.settings.buttons[i]==button) state.button_down[i]=pressed;
+          for (std::size_t i=0;i<state.settings.buttons.size();++i) {
+            if (state.settings.buttons[i]!=button) continue;
+            state.button_down[i]=pressed;
+            if (pressed&&state.in_game&&!state.paused)
+              state.action_pressed_latch[i]=true;
+          }
         }
       }
     }
@@ -915,6 +930,9 @@ int main() {
     if (state.in_game&&!state.paused&&now>=next_frame) {
       const auto input=make_input(state);
       state.game->run_frame(input);
+      // One game frame has now observed all presses latched since the
+      // previous frame; held inputs remain active through their live state.
+      state.action_pressed_latch.fill(false);
       state.pending_reset_pulse=false;
       state.pending_select_pulse=false;
       if (audio) {
