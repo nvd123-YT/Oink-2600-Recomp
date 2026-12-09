@@ -105,14 +105,15 @@ void test_tia_vertical_delay_latch() {
   auto cycle=machine.cpu_cycles();
 
   write_bus(bus,cycle,0x0009,0x00); // Black background.
-  write_bus(bus,cycle,0x0006,0x0e); // White player 0.
+  write_bus(bus,cycle,0x0006,0x0e); // Bright neutral player 0.
   write_bus(bus,cycle,0x0025,0x01); // VDELP0 selects the delayed latch.
   write_bus(bus,cycle,0x001b,0x80); // GRP0: leftmost bit on.
   write_bus(bus,cycle,0x001c,0x00); // GRP1 strobe transfers GRP0 to delayed P0.
   write_bus(bus,cycle,0x001b,0x00); // New GRP0 changes; delayed P0 remains 0x80.
   advance_bus(bus,cycle,24);
 
-  assert(machine.framebuffer()[40]==0xffffffffU);
+  // NTSC palette register $0E resolves to RGB ECECEC, not pure white.
+  assert(machine.framebuffer()[40]==0xffecececU);
 }
 
 void test_ntsc_palette_lookup() {
@@ -131,15 +132,15 @@ void test_hmove_blanks_only_eight_pixels() {
   auto& bus=machine.native_cpu_bus();
   auto cycle=machine.cpu_cycles();
 
-  write_bus(bus,cycle,0x0009,0x0e); // White background.
+  write_bus(bus,cycle,0x0009,0x0e); // Bright neutral NTSC background.
   write_bus(bus,cycle,0x002a,0x00); // HMOVE.
   advance_bus(bus,cycle,68);
 
   const auto pixels=machine.framebuffer();
   assert(pixels[0]==0xff000000U);
   assert(pixels[7]==0xff000000U);
-  assert(pixels[8]==0xffffffffU);
-  assert(pixels[159]==0xffffffffU);
+  assert(pixels[8]==0xffecececU);
+  assert(pixels[159]==0xffecececU);
 }
 } // namespace
 
