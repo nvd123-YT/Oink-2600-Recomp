@@ -55,7 +55,13 @@ public:
     }
     for (unsigned paddle = 0; paddle < 4; ++paddle)
       machine_.set_paddle(paddle,input.paddles[paddle]);
-    std::uint8_t switches = 0xff;
+    // Oink!'s normal rules require both Atari difficulty switches at B.
+    // SWCHB bits 6 and 7 are 0 for B and 1 for A.
+    std::uint8_t switches = 0x3f;
+    if (!input.left_difficulty_b)
+      switches = static_cast<std::uint8_t>(switches | 0x40U);
+    if (!input.right_difficulty_b)
+      switches = static_cast<std::uint8_t>(switches | 0x80U);
     if (input.reset_pressed) switches = static_cast<std::uint8_t>(switches & ~0x01U);
     if (input.select_pressed) switches = static_cast<std::uint8_t>(switches & ~0x02U);
     if (input.color_pressed) switches = static_cast<std::uint8_t>(switches & ~0x08U);

@@ -16,6 +16,8 @@ struct InputState {
   bool reset_pressed{};
   bool select_pressed{};
   bool color_pressed{};
+  bool left_difficulty_b{true};
+  bool right_difficulty_b{true};
 };
 struct VideoFrame {
   std::uint32_t width{};

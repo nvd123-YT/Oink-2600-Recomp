@@ -4,7 +4,7 @@ This repository contains generated native C++ game blocks and a standalone SDL3 
 
 ## Your game dump is required
 
-The original cartridge data is **not** included in this repository or its release binaries. On first launch, the launcher opens a setup screen and asks you to select your own legally obtained raw Oink! (USA) Atari 2600 dump.
+The original cartridge data is **not** included in this repository or its release binaries. On first launch, the launcher opens a full-window setup screen and asks you to select your own legally obtained raw Oink! (USA) Atari 2600 dump.
 
 Accepted file extensions: \`.a26\`, \`.bin\`, or \`.rom\`.
 
@@ -16,20 +16,27 @@ The selected file must be exactly 4,096 bytes and match this build's expected SH
 
 This is a title-specific native recompilation, not a general-purpose emulator. Its generated native blocks are tied to that exact ROM revision, so another game or revision cannot be substituted. The selected file path is saved in local launcher preferences so you normally only need to choose it once.
 
+## Gameplay and controls
+
+Oink! uses the left joystick port for Player 1. Defaults:
+- Move: arrow keys or the left stick / D-pad.
+- Fire / grab: Space or the first button on an unmapped raw controller.
+- F2 or the in-game RESET button: pulses the Atari console RESET switch.
+- Tab or SELECT MODE: pulses the Atari SELECT switch to cycle game modes.
+
+Both Atari difficulty switches default to B, which is the game's standard setting. They can be changed from the launcher's Controls tab.
+
+The launcher supports SDL gamepads and also falls back to raw SDL joystick devices when a controller has no SDL gamepad mapping.
+
 ## Launcher features
 
-- Pre-game setup screen with required dump selection and validation.
+- Full-window pre-game setup, dump validation and settings.
 - Keyboard and SDL gamepad remapping.
+- Raw joystick fallback for controllers without SDL mappings.
 - Four analog paddle axes plus keyboard paddle controls.
-- 4:3 corrected picture presentation with optional integer scaling, smooth filtering, scanlines, and fullscreen.
+- 4:3 picture presentation with optional integer scaling, smooth filtering, scanlines, and fullscreen.
 - Audio mute and volume controls.
-- Pause, resume, reset, and return-to-launcher controls.
-
-Default keyboard controls:
-- Joystick 1: arrow keys + Space.
-- Joystick 2: WASD + F.
-- Paddles: J/L, I/K, keypad 4/6, and keypad 8/2.
-- F2 resets; F11 toggles fullscreen; Escape returns to the launcher.
+- Pause, resume, hardware reset, select mode, and return-to-launcher controls.
 
 ## Build
 

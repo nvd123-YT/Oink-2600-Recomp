@@ -1,10 +1,136 @@
 #include "launcher/game_api.hpp"
+#include "atari2600/cartridge.hpp"
+#include "atari2600/machine.hpp"
+
 #include <array>
 #include <cassert>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <string_view>
+#include <utility>
+#include <vector>
+
+namespace {
+atari2600::AtariMachine make_test_machine() {
+  atari2600::AtariMachine machine;
+  std::vector<std::uint8_t> rom(4096,0xea);
+  rom[4092]=0x00;
+  rom[4093]=0xf0;
+  auto cartridge=atari2600::parse_cartridge(std::move(rom),"machine-io-test");
+  assert(cartridge);
+  assert(machine.load(std::move(cartridge.cartridge)));
+  return machine;
+}
+
+std::uint8_t read_bus(atari2600::CpuBus& bus,std::uint64_t& cycle,
+                      std::uint16_t address) {
+  bus.begin_instruction(cycle);
+  const auto value=bus.read(address,0);
+  bus.end_instruction(1);
+  ++cycle;
+  return value;
+}
+
+void write_bus(atari2600::CpuBus& bus,std::uint64_t& cycle,
+               std::uint16_t address,std::uint8_t value) {
+  bus.begin_instruction(cycle);
+  bus.write(address,value,0);
+  bus.end_instruction(1);
+  ++cycle;
+}
+
+void advance_bus(atari2600::CpuBus& bus,std::uint64_t& cycle,unsigned count) {
+  for (unsigned i=0;i<count;++i) {
+    bus.begin_instruction(cycle);
+    bus.end_instruction(1);
+    ++cycle;
+  }
+}
+
+void test_joystick_and_fire_inputs() {
+  auto machine=make_test_machine();
+  auto& bus=machine.native_cpu_bus();
+  auto cycle=machine.cpu_cycles();
+
+  // Player 0 (left port) uses SWCHA's upper nibble, active low.
+  machine.set_joystick(0,{true,false,false,false,false});
+  assert((read_bus(bus,cycle,0x0280)&0x10U)==0);
+  machine.set_joystick(0,{false,true,false,false,false});
+  assert((read_bus(bus,cycle,0x0280)&0x20U)==0);
+  machine.set_joystick(0,{false,false,true,false,false});
+  assert((read_bus(bus,cycle,0x0280)&0x40U)==0);
+  machine.set_joystick(0,{false,false,false,true,false});
+  assert((read_bus(bus,cycle,0x0280)&0x80U)==0);
+
+  // Player 1 (right port) uses SWCHA's lower nibble, active low.
+  machine.set_joystick(1,{true,false,false,false,false});
+  assert((read_bus(bus,cycle,0x0280)&0x01U)==0);
+  machine.set_joystick(1,{false,true,false,false,false});
+  assert((read_bus(bus,cycle,0x0280)&0x02U)==0);
+  machine.set_joystick(1,{false,false,true,false,false});
+  assert((read_bus(bus,cycle,0x0280)&0x04U)==0);
+  machine.set_joystick(1,{false,false,false,true,false});
+  assert((read_bus(bus,cycle,0x0280)&0x08U)==0);
+
+  machine.set_joystick(0,{false,false,false,false,true});
+  assert((read_bus(bus,cycle,0x000c)&0x80U)==0);
+  machine.set_joystick(1,{false,false,false,false,true});
+  assert((read_bus(bus,cycle,0x000d)&0x80U)==0);
+}
+
+void test_oink_console_switch_defaults() {
+  auto machine=make_test_machine();
+  auto& bus=machine.native_cpu_bus();
+  auto cycle=machine.cpu_cycles();
+
+  // Oink! standard play is difficulty B/B. RESET, SELECT and COLOR are
+  // inactive (high) until a one-frame button pulse is requested.
+  machine.set_console_switches(0x3f);
+  auto switches=read_bus(bus,cycle,0x0282);
+  assert((switches&0xc0U)==0x00U);
+  assert((switches&0x0bU)==0x0bU);
+
+  machine.set_console_switches(0x3e); // RESET asserted low.
+  switches=read_bus(bus,cycle,0x0282);
+  assert((switches&0x01U)==0);
+  machine.set_console_switches(0x3d); // SELECT asserted low.
+  switches=read_bus(bus,cycle,0x0282);
+  assert((switches&0x02U)==0);
+}
+
+void test_tia_vertical_delay_latch() {
+  auto machine=make_test_machine();
+  auto& bus=machine.native_cpu_bus();
+  auto cycle=machine.cpu_cycles();
+
+  write_bus(bus,cycle,0x0009,0x00); // Black background.
+  write_bus(bus,cycle,0x0006,0x0e); // White player 0.
+  write_bus(bus,cycle,0x0025,0x01); // VDELP0 selects the delayed latch.
+  write_bus(bus,cycle,0x001b,0x80); // GRP0: leftmost bit on.
+  write_bus(bus,cycle,0x001c,0x00); // GRP1 strobe transfers GRP0 to delayed P0.
+  write_bus(bus,cycle,0x001b,0x00); // New GRP0 changes; delayed P0 remains 0x80.
+  advance_bus(bus,cycle,24);
+
+  assert(machine.framebuffer()[40]==0xffffffffU);
+}
+
+void test_hmove_blanks_only_eight_pixels() {
+  auto machine=make_test_machine();
+  auto& bus=machine.native_cpu_bus();
+  auto cycle=machine.cpu_cycles();
+
+  write_bus(bus,cycle,0x0009,0x0e); // White background.
+  write_bus(bus,cycle,0x002a,0x00); // HMOVE.
+  advance_bus(bus,cycle,68);
+
+  const auto pixels=machine.framebuffer();
+  assert(pixels[0]==0xff000000U);
+  assert(pixels[7]==0xff000000U);
+  assert(pixels[8]==0xffffffffU);
+  assert(pixels[159]==0xffffffffU);
+}
+} // namespace
 
 int main() {
   auto game=recomp::create_game();
@@ -33,5 +159,10 @@ int main() {
   assert(game->last_error().find("does not match")!=std::string_view::npos);
   std::error_code ignored;
   std::filesystem::remove(test_path,ignored);
+
+  test_joystick_and_fire_inputs();
+  test_oink_console_switch_defaults();
+  test_tia_vertical_delay_latch();
+  test_hmove_blanks_only_eight_pixels();
   return 0;
 }

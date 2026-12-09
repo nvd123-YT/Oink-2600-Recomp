@@ -55,6 +55,8 @@ struct Settings {
   bool scanlines{false};
   bool fullscreen{false};
   bool muted{false};
+  bool left_difficulty_b{true};
+  bool right_difficulty_b{true};
   float volume{0.8F};
   std::array<SDL_Scancode,kActionCount> keys{};
   std::array<SDL_GamepadButton,kGamepadActionCount> buttons{};
@@ -70,6 +72,7 @@ struct AppState {
   std::unique_ptr<recomp::Game> game;
   SDL_Window* window{};
   SDL_Gamepad* gamepad{};
+  SDL_Joystick* joystick{};
   SDL_Texture* texture{};
   std::uint32_t texture_width{};
   std::uint32_t texture_height{};
@@ -84,6 +87,8 @@ struct AppState {
   bool show_menu{true};
   bool game_started{false};
   bool paused{false};
+  bool pending_reset_pulse{false};
+  bool pending_select_pulse{false};
   bool rom_valid{false};
   std::string rom_path;
   std::string rom_status{"No game dump selected."};
@@ -115,6 +120,8 @@ void save_settings(const AppState& state) {
       << "scanlines=" << state.settings.scanlines << '\n'
       << "fullscreen=" << state.settings.fullscreen << '\n'
       << "muted=" << state.settings.muted << '\n'
+      << "left_difficulty_b=" << state.settings.left_difficulty_b << '\n'
+      << "right_difficulty_b=" << state.settings.right_difficulty_b << '\n'
       << "volume=" << state.settings.volume << '\n'
       << "game_file=" << state.rom_path << '\n';
   for (std::size_t i=0;i<state.settings.keys.size();++i)
@@ -140,6 +147,8 @@ void load_settings(AppState& state) {
       else if (key=="scanlines") state.settings.scanlines=std::stoi(value)!=0;
       else if (key=="fullscreen") state.settings.fullscreen=std::stoi(value)!=0;
       else if (key=="muted") state.settings.muted=std::stoi(value)!=0;
+      else if (key=="left_difficulty_b") state.settings.left_difficulty_b=std::stoi(value)!=0;
+      else if (key=="right_difficulty_b") state.settings.right_difficulty_b=std::stoi(value)!=0;
       else if (key=="volume") state.settings.volume=std::clamp(std::stof(value),0.0F,2.0F);
       else if (key=="game_file") state.rom_path=value;
       else if (key.rfind("key_",0)==0) {
@@ -194,22 +203,34 @@ bool action_down(const AppState& state,std::size_t i) {
 }
 recomp::InputState make_input(AppState& state) {
   recomp::InputState input;
+  // Key-down/up events own the action state. Polling SDL_GetKeyboardState
+  // here was clearing valid event-driven input on some macOS keyboard paths.
   const auto* keys=SDL_GetKeyboardState(nullptr);
-  if (keys) {
-    for (std::size_t i=0;i<kActionCount;++i)
-      if (state.settings.keys[i]>=0 && state.settings.keys[i]<SDL_SCANCODE_COUNT)
-        state.key_down[i]=keys[state.settings.keys[i]]!=0;
-  }
   const auto axis=[&state](SDL_GamepadAxis selected)->Sint16 {
     return state.gamepad ? SDL_GetGamepadAxis(state.gamepad,selected) : 0;
   };
+  const auto raw_axis=[&state](int index)->Sint16 {
+    return state.joystick && index < SDL_GetNumJoystickAxes(state.joystick)
+        ? SDL_GetJoystickAxis(state.joystick,index) : 0;
+  };
+  Uint8 raw_hat=0;
+  if (state.joystick && SDL_GetNumJoystickHats(state.joystick)>0)
+    raw_hat=SDL_GetJoystickHat(state.joystick,0);
+  const bool raw_up=(raw_hat & SDL_HAT_UP)!=0 || axis_negative(raw_axis(1));
+  const bool raw_down=(raw_hat & SDL_HAT_DOWN)!=0 || axis_positive(raw_axis(1));
+  const bool raw_left=(raw_hat & SDL_HAT_LEFT)!=0 || axis_negative(raw_axis(0));
+  const bool raw_right=(raw_hat & SDL_HAT_RIGHT)!=0 || axis_positive(raw_axis(0));
+  const bool raw_fire=state.joystick && SDL_GetNumJoystickButtons(state.joystick)>0 &&
+      SDL_GetJoystickButton(state.joystick,0);
   auto& p0=input.joysticks[0];
   auto& p1=input.joysticks[1];
-  p0={action_down(state,0)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTY)),
-      action_down(state,1)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY)),
-      action_down(state,2)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX)),
-      action_down(state,3)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX)),
-      action_down(state,4)};
+  p0={
+      action_down(state,0)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_up,
+      action_down(state,1)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_down,
+      action_down(state,2)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_left,
+      action_down(state,3)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_right,
+      action_down(state,4)||raw_fire
+  };
   p1={action_down(state,5)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
       action_down(state,6)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
       action_down(state,7)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
@@ -230,9 +251,11 @@ recomp::InputState make_input(AppState& state) {
   }
   input.paddles=state.paddle_values;
   input.paddle_fire={p0.fire,p1.fire};
-  input.reset_pressed=keys&&keys[SDL_SCANCODE_F2]!=0;
-  input.select_pressed=keys&&keys[SDL_SCANCODE_TAB]!=0;
+  input.reset_pressed=state.pending_reset_pulse;
+  input.select_pressed=state.pending_select_pulse;
   input.color_pressed=keys&&keys[SDL_SCANCODE_F1]!=0;
+  input.left_difficulty_b=state.settings.left_difficulty_b;
+  input.right_difficulty_b=state.settings.right_difficulty_b;
   return input;
 }
 
@@ -311,9 +334,10 @@ void draw_audio_settings(AppState& state) {
     save_settings(state);
 }
 void draw_controls(AppState& state) {
-  ImGui::TextWrapped("Choose a binding, then press the new key or controller button.");
-  if (state.gamepad) ImGui::Text("Controller detected: %s",SDL_GetGamepadName(state.gamepad));
-  else ImGui::TextDisabled("No SDL-mapped controller detected. Keyboard controls are ready.");
+  ImGui::TextWrapped("Oink! uses the left controller port for Player 1. Choose a binding, then press the new key or gamepad button.");
+  if (state.gamepad) ImGui::Text("Gamepad detected: %s",SDL_GetGamepadName(state.gamepad));
+  else if (state.joystick) ImGui::Text("Controller detected: %s",SDL_GetJoystickName(state.joystick));
+  else ImGui::TextDisabled("No controller detected. Keyboard controls are ready; connect a USB/Bluetooth controller to use it.");
   if (ImGui::BeginTable("oink_bindings",3,
       ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)) {
     ImGui::TableSetupColumn("Action",ImGuiTableColumnFlags_WidthStretch,1.2F);
@@ -379,6 +403,7 @@ void start_or_resume_game(AppState& state) {
   if (!state.game_started) {
     state.game->reset();
     state.game_started=true;
+    state.pending_reset_pulse=true;
     state.runtime_error.clear();
   }
   state.paused=false;
@@ -387,89 +412,142 @@ void start_or_resume_game(AppState& state) {
 }
 
 void draw_launcher_menu(AppState& state) {
-  auto& io=ImGui::GetIO();
-  ImGui::SetNextWindowPos(ImVec2(0,0),ImGuiCond_Always);
-  ImGui::SetNextWindowSize(io.DisplaySize,ImGuiCond_Always);
+  const auto* viewport=ImGui::GetMainViewport();
+  ImGui::SetNextWindowPos(viewport->WorkPos,ImGuiCond_Always);
+  ImGui::SetNextWindowSize(viewport->WorkSize,ImGuiCond_Always);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,0.0F);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(34,26));
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(24,18));
+  ImGui::PushStyleVar(ImGuiStyleVar_ItemSpacing,ImVec2(10,8));
   const auto flags=ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoMove|
-    ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoBringToFrontOnFocus;
+    ImGuiWindowFlags_NoSavedSettings|ImGuiWindowFlags_NoBringToFrontOnFocus|
+    ImGuiWindowFlags_NoScrollbar;
   ImGui::Begin("##oink_launcher_root",nullptr,flags);
-  ImGui::TextColored(ImVec4(1.0F,0.78F,0.28F,1.0F),"OINK!");
+
+  ImGui::TextColored(ImVec4(1.0F,0.72F,0.24F,1.0F),"OINK!");
   ImGui::SameLine();
   ImGui::TextDisabled("ATARI 2600 RECOMP");
+  ImGui::SameLine();
+  const float right=ImGui::GetWindowWidth()-ImGui::GetStyle().WindowPadding.x-220.0F;
+  ImGui::SetCursorPosX(std::max(ImGui::GetCursorPosX(),right));
+  ImGui::TextColored(state.rom_valid?ImVec4(0.30F,0.86F,0.52F,1.0F):
+    ImVec4(1.0F,0.68F,0.30F,1.0F),state.rom_valid?"GAME DUMP VERIFIED":"GAME DUMP REQUIRED");
+  ImGui::TextDisabled("Choose your cartridge dump and configure the Atari before starting.");
   ImGui::Separator();
-  ImGui::TextWrapped("Your game, your dump, your settings. Choose the original game file before starting.");
-  ImGui::Spacing();
 
-  if (ImGui::BeginTabBar("oink_setup_tabs",ImGuiTabBarFlags_FittingPolicyScroll)) {
-    if (ImGui::BeginTabItem("Game setup")) {
+  const float footer_height=72.0F;
+  ImVec2 body_size=ImGui::GetContentRegionAvail();
+  body_size.y=std::max(180.0F,body_size.y-footer_height);
+  if (ImGui::BeginTable("##oink_setup_layout",2,
+      ImGuiTableFlags_BordersInnerV|ImGuiTableFlags_SizingStretchProp,
+      ImVec2(0,body_size.y))) {
+    ImGui::TableSetupColumn("Game",ImGuiTableColumnFlags_WidthStretch,0.45F);
+    ImGui::TableSetupColumn("Settings",ImGuiTableColumnFlags_WidthStretch,0.55F);
+    ImGui::TableNextRow(ImGuiTableRowFlags_None,body_size.y);
+
+    ImGui::TableSetColumnIndex(0);
+    ImGui::BeginChild("##oink_game_setup_card",ImVec2(0,0),ImGuiChildFlags_Borders);
+    ImGui::TextDisabled("YOUR CARTRIDGE");
+    ImGui::SetWindowFontScale(1.8F);
+    ImGui::TextColored(ImVec4(1.0F,0.74F,0.24F,1.0F),"OINK!");
+    ImGui::SetWindowFontScale(1.0F);
+    ImGui::TextWrapped("Native recompilation of Oink! (USA) for the Atari 2600.");
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextUnformatted("GAME DUMP");
+    ImGui::TextWrapped("Select your own raw Oink! (USA) cartridge file. The original game data is not bundled.");
+    ImGui::Spacing();
+    if (ImGui::Button("CHOOSE GAME DUMP...",ImVec2(-1,54))) request_rom_file(state);
+    ImGui::Spacing();
+    if (state.rom_valid) {
+      ImGui::TextColored(ImVec4(0.30F,0.86F,0.52F,1.0F),"DUMP VERIFIED");
+      ImGui::TextWrapped("The selected 4 KB dump matches this native game build.");
+    } else {
+      ImGui::TextColored(ImVec4(1.0F,0.48F,0.36F,1.0F),"DUMP NOT READY");
+      ImGui::TextWrapped("%s",state.rom_status.c_str());
+    }
+    if (!state.rom_path.empty()) {
       ImGui::Spacing();
-      ImGui::TextUnformatted("GAME DUMP");
-      ImGui::TextWrapped("Select your own legally obtained Oink! (USA) Atari 2600 cartridge dump. This build contains native game code, not the copyrighted ROM data.");
-      ImGui::Spacing();
-      if (ImGui::Button("CHOOSE GAME DUMP...",ImVec2(270,48))) request_rom_file(state);
-      ImGui::SameLine();
-      ImGui::TextColored(state.rom_valid?ImVec4(0.35F,0.90F,0.48F,1.0F):
-        ImVec4(1.0F,0.66F,0.26F,1.0F),state.rom_valid?"DUMP VERIFIED":"DUMP REQUIRED");
-      if (!state.rom_path.empty()) {
+      ImGui::TextDisabled("SELECTED FILE");
+      ImGui::TextWrapped("%s",state.rom_path.c_str());
+    }
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextUnformatted("FILE REQUIREMENTS");
+    ImGui::BulletText("Raw .a26, .bin, or .rom");
+    ImGui::BulletText("Exactly 4,096 bytes");
+    ImGui::BulletText("Matching Oink! (USA) SHA-256");
+    ImGui::Spacing();
+    ImGui::TextDisabled("Expected SHA-256");
+    ImGui::TextWrapped("16c0c373238d0886c442a713f61883e1bbaf00769d190bf42c33f229c08695d6");
+    ImGui::Spacing();
+    ImGui::Separator();
+    ImGui::TextUnformatted("DEFAULT GAME CONTROLS");
+    ImGui::BulletText("Move: Arrow keys or left stick / D-pad");
+    ImGui::BulletText("Fire / grab: Space or controller button 1");
+    ImGui::BulletText("Reset: F2     Select game mode: Tab");
+    ImGui::EndChild();
+
+    ImGui::TableSetColumnIndex(1);
+    ImGui::BeginChild("##oink_settings_card",ImVec2(0,0),ImGuiChildFlags_Borders);
+    ImGui::TextUnformatted("SETTINGS & CONTROLS");
+    ImGui::TextDisabled("Your changes are saved locally on this computer.");
+    ImGui::Separator();
+    if (ImGui::BeginTabBar("oink_setup_tabs",ImGuiTabBarFlags_FittingPolicyScroll)) {
+      if (ImGui::BeginTabItem("Controls")) {
         ImGui::Spacing();
-        ImGui::TextWrapped("Selected file: %s",state.rom_path.c_str());
+        ImGui::TextUnformatted("ATARI CONSOLE SWITCHES");
+        if (ImGui::Checkbox("Left difficulty B",&state.settings.left_difficulty_b))
+          save_settings(state);
+        if (ImGui::Checkbox("Right difficulty B",&state.settings.right_difficulty_b))
+          save_settings(state);
+        ImGui::TextDisabled("Both should remain at B for Oink!'s standard rules.");
+        ImGui::Spacing();
+        draw_controls(state);
+        ImGui::EndTabItem();
       }
-      ImGui::Spacing();
-      ImGui::TextColored(state.rom_valid?ImVec4(0.35F,0.90F,0.48F,1.0F):
-        ImVec4(1.0F,0.47F,0.36F,1.0F),"%s",state.rom_status.c_str());
-      ImGui::Spacing();
-      ImGui::BulletText("Expected format: raw Atari 2600 .a26, .bin, or .rom file");
-      ImGui::BulletText("Expected size: 4,096 bytes");
-      ImGui::BulletText("The SHA-256 is checked; another game or revision is rejected.");
-      ImGui::TextDisabled("Expected SHA-256: 16c0c373238d0886c442a713f61883e1bbaf00769d190bf42c33f229c08695d6");
-      if (state.game_started)
-        ImGui::TextWrapped("Your current game session is paused while the launcher is open. Resume it below.");
-      ImGui::EndTabItem();
+      if (ImGui::BeginTabItem("Video")) {
+        ImGui::Spacing();
+        draw_video_settings(state);
+        ImGui::EndTabItem();
+      }
+      if (ImGui::BeginTabItem("Audio")) {
+        ImGui::Spacing();
+        draw_audio_settings(state);
+        ImGui::EndTabItem();
+      }
+      if (ImGui::BeginTabItem("About")) {
+        ImGui::Spacing();
+        ImGui::TextWrapped("This is a title-specific native recompilation, not a general-purpose Atari emulator.");
+        ImGui::Spacing();
+        ImGui::TextWrapped("The matching ROM revision is required because the native code is tied to that exact game.");
+        ImGui::Spacing();
+        ImGui::TextUnformatted("GAMEPLAY");
+        ImGui::BulletText("Player 1 uses the left joystick port.");
+        ImGui::BulletText("RESET and SELECT are Atari console-switch inputs.");
+        ImGui::BulletText("F11 toggles fullscreen; Escape returns here.");
+        ImGui::EndTabItem();
+      }
+      ImGui::EndTabBar();
     }
-    if (ImGui::BeginTabItem("Controls")) {
-      ImGui::Spacing();
-      draw_controls(state);
-      ImGui::EndTabItem();
-    }
-    if (ImGui::BeginTabItem("Video")) {
-      ImGui::Spacing();
-      draw_video_settings(state);
-      ImGui::EndTabItem();
-    }
-    if (ImGui::BeginTabItem("Audio")) {
-      ImGui::Spacing();
-      draw_audio_settings(state);
-      ImGui::EndTabItem();
-    }
-    if (ImGui::BeginTabItem("About")) {
-      ImGui::Spacing();
-      ImGui::TextWrapped("Oink! Atari 2600 Recomp is a native recompilation of one specific cartridge. It is not a general-purpose emulator and does not include the original game dump.");
-      ImGui::TextWrapped("The generated native blocks are tied to the exact ROM revision. Your selected dump path is saved locally so you normally only need to choose it once.");
-      ImGui::Spacing();
-      ImGui::TextDisabled("Keyboard defaults: Player 1 = arrows + Space; Player 2 = WASD + F.");
-      ImGui::TextDisabled("Paddles: J/L, I/K, keypad 4/6, and keypad 8/2.");
-      ImGui::TextDisabled("F2 resets; F11 toggles fullscreen; Escape returns to this menu.");
-      ImGui::EndTabItem();
-    }
-    ImGui::EndTabBar();
+    ImGui::EndChild();
+    ImGui::EndTable();
   }
+
   ImGui::Spacing();
   ImGui::Separator();
-  ImGui::Spacing();
   ImGui::BeginDisabled(!state.rom_valid||!state.game->is_loaded());
-  if (ImGui::Button(state.game_started?"RESUME GAME":"START GAME",ImVec2(250,54)))
+  if (ImGui::Button(state.game_started?"RESUME GAME":"START GAME",ImVec2(240,52)))
     start_or_resume_game(state);
   ImGui::EndDisabled();
   ImGui::SameLine();
-  if (ImGui::Button("QUIT",ImVec2(130,54))) state.running=false;
-  if (!state.rom_valid) {
-    ImGui::SameLine();
-    ImGui::TextDisabled("Select and verify your Oink! dump to unlock Start Game.");
-  }
+  if (ImGui::Button("QUIT",ImVec2(110,52))) state.running=false;
+  ImGui::SameLine();
+  ImGui::TextDisabled(state.rom_valid
+      ?"Ready. RESET starts a game; SELECT cycles the game mode."
+      :"Select and verify your Oink! dump to enable Start Game.");
+
   ImGui::End();
-  ImGui::PopStyleVar(2);
+  ImGui::PopStyleVar(3);
 }
 
 void draw_game_hud(AppState& state) {
@@ -489,9 +567,14 @@ void draw_game_hud(AppState& state) {
   ImGui::SameLine();
   if (ImGui::Button(state.paused?"Resume":"Pause")) state.paused=!state.paused;
   ImGui::SameLine();
-  if (ImGui::Button("Reset")) {
-    state.game->reset();
+  if (ImGui::Button("RESET GAME")) {
+    state.pending_reset_pulse=true;
     state.runtime_error.clear();
+    state.paused=false;
+  }
+  ImGui::SameLine();
+  if (ImGui::Button("SELECT MODE")) {
+    state.pending_select_pulse=true;
     state.paused=false;
   }
   if (state.paused) ImGui::TextUnformatted("PAUSED");
@@ -558,7 +641,7 @@ void render_game(AppState& state,SDL_Renderer* renderer) {
 } // namespace
 
 int main() {
-  if (!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMEPAD)) {
+  if (!SDL_Init(SDL_INIT_VIDEO|SDL_INIT_AUDIO|SDL_INIT_GAMEPAD|SDL_INIT_JOYSTICK)) {
     SDL_Log("SDL initialization failed: %s",SDL_GetError());
     return 1;
   }
@@ -568,14 +651,14 @@ int main() {
     SDL_Quit();
     return 1;
   }
-  SDL_Window* window=SDL_CreateWindow("Oink! - Atari 2600 Recomp",1280,820,
+  SDL_Window* window=SDL_CreateWindow("Oink! - Atari 2600 Recomp",960,680,
     SDL_WINDOW_RESIZABLE|SDL_WINDOW_HIGH_PIXEL_DENSITY);
   if (!window) {
     SDL_Log("Window creation failed: %s",SDL_GetError());
     SDL_Quit();
     return 1;
   }
-  SDL_SetWindowMinimumSize(window,1024,680);
+  SDL_SetWindowMinimumSize(window,820,560);
   SDL_Renderer* renderer=SDL_CreateRenderer(window,nullptr);
   if (!renderer) {
     SDL_Log("Renderer creation failed: %s",SDL_GetError());
@@ -619,10 +702,18 @@ int main() {
   if (state.settings.fullscreen) apply_fullscreen(state);
   load_saved_rom(state);
 
-  int gamepad_count=0;
-  SDL_JoystickID* gamepad_ids=SDL_GetGamepads(&gamepad_count);
-  if (gamepad_ids&&gamepad_count>0) state.gamepad=SDL_OpenGamepad(gamepad_ids[0]);
-  SDL_free(gamepad_ids);
+  const auto open_controller=[&state]() {
+    if (state.gamepad || state.joystick) return;
+    int count=0;
+    SDL_JoystickID* ids=SDL_GetGamepads(&count);
+    if (ids && count>0) state.gamepad=SDL_OpenGamepad(ids[0]);
+    SDL_free(ids);
+    if (state.gamepad) return;
+    ids=SDL_GetJoysticks(&count);
+    if (ids && count>0) state.joystick=SDL_OpenJoystick(ids[0]);
+    SDL_free(ids);
+  };
+  open_controller();
 
   Uint64 next_frame=SDL_GetTicksNS();
   constexpr Uint64 frame_period=1000000000ULL/60ULL;
@@ -643,9 +734,11 @@ int main() {
             state.paused=true;
             state.show_menu=true;
           } else if (event.key.key==SDLK_F2&&state.game->is_loaded()) {
-            state.game->reset();
+            state.pending_reset_pulse=true;
             state.runtime_error.clear();
             state.paused=false;
+          } else if (event.key.key==SDLK_TAB&&state.in_game) {
+            state.pending_select_pulse=true;
           } else if (event.key.key==SDLK_F11) {
             state.settings.fullscreen=!state.settings.fullscreen;
             apply_fullscreen(state);
@@ -660,14 +753,26 @@ int main() {
             if (state.settings.keys[i]==event.key.scancode) state.key_down[i]=pressed;
         }
       }
-      if (event.type==SDL_EVENT_GAMEPAD_ADDED&&state.gamepad==nullptr) {
-        state.gamepad=SDL_OpenGamepad(event.gdevice.which);
+      if (event.type==SDL_EVENT_GAMEPAD_ADDED) {
+        if (state.joystick) {
+          SDL_CloseJoystick(state.joystick);
+          state.joystick=nullptr;
+        }
+        if (!state.gamepad) state.gamepad=SDL_OpenGamepad(event.gdevice.which);
         state.button_down.fill(false);
       } else if (event.type==SDL_EVENT_GAMEPAD_REMOVED&&state.gamepad&&
                  SDL_GetGamepadID(state.gamepad)==event.gdevice.which) {
         SDL_CloseGamepad(state.gamepad);
         state.gamepad=nullptr;
         state.button_down.fill(false);
+        open_controller();
+      } else if (event.type==SDL_EVENT_JOYSTICK_ADDED) {
+        open_controller();
+      } else if (event.type==SDL_EVENT_JOYSTICK_REMOVED && state.joystick &&
+                 SDL_GetJoystickID(state.joystick)==event.jdevice.which) {
+        SDL_CloseJoystick(state.joystick);
+        state.joystick=nullptr;
+        open_controller();
       } else if ((event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN||
                   event.type==SDL_EVENT_GAMEPAD_BUTTON_UP)&&state.gamepad&&
                  event.gbutton.which==SDL_GetGamepadID(state.gamepad)) {
@@ -690,6 +795,8 @@ int main() {
     if (state.in_game&&!state.paused&&now>=next_frame) {
       const auto input=make_input(state);
       state.game->run_frame(input);
+      state.pending_reset_pulse=false;
+      state.pending_select_pulse=false;
       if (audio) {
         auto samples=state.game->take_audio_samples();
         if (state.settings.muted) std::fill(samples.begin(),samples.end(),0.0F);
@@ -722,6 +829,7 @@ int main() {
 
   save_settings(state);
   if (state.gamepad) SDL_CloseGamepad(state.gamepad);
+  if (state.joystick) SDL_CloseJoystick(state.joystick);
   if (state.texture) SDL_DestroyTexture(state.texture);
   ImGui_ImplSDLRenderer3_Shutdown();
   ImGui_ImplSDL3_Shutdown();

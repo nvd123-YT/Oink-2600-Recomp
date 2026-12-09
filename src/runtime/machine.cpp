@@ -47,7 +47,9 @@ struct Tia {
   int scanline{};
   std::uint64_t frames{};
   bool wsync_pending{};
-  std::uint8_t hmove_blank_lines{};
+  std::array<std::uint8_t,2> delayed_player_graphics{0,0};
+  bool delayed_ball_enable{false};
+  bool hmove_blank_current{false};
 
   [[nodiscard]] static std::uint32_t color(std::uint8_t value) {
     const unsigned hue = (value >> 4U) & 0x0fU;
@@ -118,7 +120,10 @@ struct Tia {
       if (local < 0 || local >= static_cast<int>(8U * scale)) continue;
       unsigned pixel = static_cast<unsigned>(local) / scale;
       if ((reg[player == 0 ? 0x0b : 0x0c] & 0x08U) != 0) pixel = 7U - pixel;
-      if (bit(reg[player == 0 ? 0x1b : 0x1c], 7U - pixel) != 0) return true;
+      const auto graphics = (reg[player == 0 ? 0x25 : 0x26] & 0x01U) != 0
+          ? delayed_player_graphics[player]
+          : reg[player == 0 ? 0x1b : 0x1c];
+      if (bit(graphics, 7U - pixel) != 0) return true;
     }
     return false;
   }
@@ -137,7 +142,9 @@ struct Tia {
   }
 
   [[nodiscard]] bool ball_pixel(int x) const {
-    if ((reg[0x1f] & 0x02U) == 0) return false;
+    const bool enabled = (reg[0x27] & 0x01U) != 0
+        ? delayed_ball_enable : (reg[0x1f] & 0x02U) != 0;
+    if (!enabled) return false;
     const unsigned width = 1U << ((reg[0x0a] >> 4U) & 3U);
     return x >= ball_x && x < ball_x + static_cast<int>(width);
   }
@@ -179,10 +186,18 @@ struct Tia {
     } else if (p1 || m1) {
       color_value = reg[0x07];
     } else if (pf || bl) {
-      color_value = reg[0x08];
+      // CTRLPF score mode colors the left and right playfield halves with
+      // COLUP0 and COLUP1 respectively.
+      if ((reg[0x0a] & 0x02U) != 0 && pf) {
+        color_value = reg[x < 80 ? 0x06 : 0x07];
+      } else {
+        color_value = reg[0x08];
+      }
     }
 
-    if ((reg[0x01] & 0x02U) != 0 || (hmove_blank_lines != 0 && scanline == 0)) {
+    // HMOVE blanks the first eight visible color clocks of the scanline on
+    // which the register is strobed; it does not blank the whole scanline.
+    if ((reg[0x01] & 0x02U) != 0 || (hmove_blank_current && x < 8)) {
       color_value = 0;
     }
     const auto y = scanline;
@@ -203,7 +218,7 @@ struct Tia {
         scanline = 0;
         ++frames;
       }
-      if (hmove_blank_lines != 0) --hmove_blank_lines;
+      hmove_blank_current = false;
     }
   }
 
@@ -289,7 +304,9 @@ struct Tia {
     scanline = 0;
     frames = 0;
     wsync_pending = false;
-    hmove_blank_lines = 0;
+    delayed_player_graphics = {0,0};
+    delayed_ball_enable = false;
+    hmove_blank_current = false;
     audio_state = {0,0};
     audio_divider = {0,0};
     poly4 = {0x0f,0x0f};
@@ -333,6 +350,15 @@ struct Tia {
     const auto previous = reg[address];
     reg[address] = value;
     switch (address) {
+      // Vertical-delay latches are updated by the opposite player's graphics
+      // register strobe, as on the TIA. VDELP0/VDELP1 select these latches.
+      case 0x1b:
+        delayed_player_graphics[1] = reg[0x1c];
+        break;
+      case 0x1c:
+        delayed_player_graphics[0] = reg[0x1b];
+        delayed_ball_enable = (reg[0x1f] & 0x02U) != 0;
+        break;
       case 0x01:
         if ((value & 0x80U) != 0) {
           paddle_charge_cycles = 0;
@@ -359,7 +385,7 @@ struct Tia {
         missile_x[0] = (missile_x[0] - motion(reg[0x22]) + Width) % Width;
         missile_x[1] = (missile_x[1] - motion(reg[0x23]) + Width) % Width;
         ball_x = (ball_x - motion(reg[0x24]) + Width) % Width;
-        hmove_blank_lines = 1;
+        hmove_blank_current = true;
         break;
       }
       case 0x2b:
