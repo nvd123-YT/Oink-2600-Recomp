@@ -51,31 +51,33 @@ struct Tia {
   bool delayed_ball_enable{false};
   bool hmove_blank_current{false};
 
+  // Oink! USA is an NTSC cartridge. The low bit of TIA color registers
+  // is unused, so each color register address selects one of 128 entries.
+  // RGB values follow Stella's standard NTSC palette (hue-major, luminance-
+  // minor ordering); this replaces the old HSV-like approximation which
+  // produced visibly incorrect greens, purples, and skin tones.
+  static constexpr std::array<std::uint32_t,128> NtscPalette = {
+      0x000000U,0x4a4a4aU,0x6f6f6fU,0x8e8e8eU,0xaaaaaaU,0xc0c0c0U,0xd6d6d6U,0xecececU,
+      0x484800U,0x69690fU,0x86861dU,0xa2a22aU,0xbbbb35U,0xd2d240U,0xe8e84aU,0xfcfc54U,
+      0x7c2c00U,0x904811U,0xa26221U,0xb47a30U,0xc3903dU,0xd2a44aU,0xdfb755U,0xecc860U,
+      0x901c00U,0xa33915U,0xb55328U,0xc66c3aU,0xd5824aU,0xe39759U,0xf0aa67U,0xfcbc74U,
+      0x940000U,0xa71a1aU,0xb83232U,0xc84848U,0xd65c5cU,0xe46f6fU,0xf08080U,0xfc9090U,
+      0x840064U,0x97197aU,0xa8308fU,0xb846a2U,0xc659b3U,0xd46cc3U,0xe07cd2U,0xec8ce0U,
+      0x500084U,0x68199aU,0x7d30adU,0x9246c0U,0xa459d0U,0xb56ce0U,0xc57ceeU,0xd48cfcU,
+      0x140090U,0x331aa3U,0x4e32b5U,0x6848c6U,0x7f5cd5U,0x956fe3U,0xa980f0U,0xbc90fcU,
+      0x000094U,0x181aa7U,0x2d32b8U,0x4248c8U,0x545cd6U,0x656fe4U,0x7580f0U,0x8490fcU,
+      0x001c88U,0x183b9dU,0x2d57b0U,0x4272c2U,0x548ad2U,0x65a0e1U,0x75b5efU,0x84c8fcU,
+      0x003064U,0x185080U,0x2d6d98U,0x4288b0U,0x54a0c5U,0x65b7d9U,0x75ccebU,0x84e0fcU,
+      0x004030U,0x18624eU,0x2d8169U,0x429e82U,0x54b899U,0x65d1aeU,0x75e7c2U,0x84fcd4U,
+      0x004400U,0x1a661aU,0x328432U,0x48a048U,0x5cba5cU,0x6fd26fU,0x80e880U,0x90fc90U,
+      0x143c00U,0x355f18U,0x527e2dU,0x6e9c42U,0x87b754U,0x9ed065U,0xb4e775U,0xc8fc84U,
+      0x303800U,0x505916U,0x6d762bU,0x88923eU,0xa0ab4fU,0xb7c25fU,0xccd86eU,0xe0ec7cU,
+      0x482c00U,0x694d14U,0x866a26U,0xa28638U,0xbb9f47U,0xd2b656U,0xe8cc63U,0xfce070U,
+  };
+
   [[nodiscard]] static std::uint32_t color(std::uint8_t value) {
-    const unsigned hue = (value >> 4U) & 0x0fU;
-    const unsigned lum = value & 0x0eU;
-    const float y = static_cast<float>(lum) / 14.0F;
-    if (hue == 0 || lum == 0) {
-      const auto v = static_cast<std::uint32_t>(std::clamp(y, 0.0F, 1.0F) * 255.0F);
-      return 0xff000000U | (v << 16U) | (v << 8U) | v;
-    }
-    // Compact hue/luminance palette. This is a display approximation; later
-    // hardware-validation work will replace it with measured NTSC/PAL tables.
-    const float h = static_cast<float>((hue - 1U) * 360U / 15U) / 60.0F;
-    const float chroma = 0.78F * (0.28F + 0.72F * y);
-    const float x = chroma * (1.0F - std::fabs(std::fmod(h, 2.0F) - 1.0F));
-    float r{}, g{}, b{};
-    if (h < 1.0F) { r = chroma; g = x; }
-    else if (h < 2.0F) { r = x; g = chroma; }
-    else if (h < 3.0F) { g = chroma; b = x; }
-    else if (h < 4.0F) { g = x; b = chroma; }
-    else if (h < 5.0F) { r = x; b = chroma; }
-    else { r = chroma; b = x; }
-    const float m = std::clamp(y - chroma * 0.48F, 0.0F, 1.0F);
-    const auto channel = [m](float v) {
-      return static_cast<std::uint32_t>(std::clamp(v + m, 0.0F, 1.0F) * 255.0F);
-    };
-    return 0xff000000U | (channel(r) << 16U) | (channel(g) << 8U) | channel(b);
+    const auto palette_index=static_cast<std::size_t>((value & 0xfeU)>>1U);
+    return 0xff000000U | NtscPalette[palette_index];
   }
 
   [[nodiscard]] static std::array<int, 3> copies(std::uint8_t nusiz) {
