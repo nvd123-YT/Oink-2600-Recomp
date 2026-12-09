@@ -226,8 +226,8 @@ bool action_down(const AppState& state,std::size_t i,const bool* keyboard_state)
 }
 recomp::InputState make_input(AppState& state) {
   recomp::InputState input;
-  // Key-down/up events own the action state. Polling SDL_GetKeyboardState
-  // here was clearing valid event-driven input on some macOS keyboard paths.
+  // Combine event-driven state with SDL's current snapshot. Either path can
+  // report a held key, so a missed key event cannot suppress real input.
   const auto* keys=SDL_GetKeyboardState(nullptr);
   const auto axis=[&state](SDL_GamepadAxis selected)->Sint16 {
     return state.gamepad ? SDL_GetGamepadAxis(state.gamepad,selected) : 0;
@@ -395,7 +395,7 @@ void draw_audio_settings(AppState& state) {
     save_settings(state);
 }
 void draw_controls(AppState& state) {
-  ImGui::TextWrapped("Oink! uses the left controller port for Player 1. Choose a binding, then press the new key or gamepad button.");
+  ImGui::TextWrapped("Oink! uses the left controller port for Player 1. Choose a binding, then press a key, SDL gamepad button, or raw joystick button.");
   if (state.gamepad) ImGui::Text("Gamepad detected: %s",SDL_GetGamepadName(state.gamepad));
   else if (state.joystick) ImGui::Text("Raw controller detected: %s",SDL_GetJoystickName(state.joystick));
   else ImGui::TextDisabled("No controller detected. Keyboard input works independently; connect a USB/Bluetooth controller to use it.");
@@ -418,6 +418,7 @@ void draw_controls(AppState& state) {
       if (ImGui::Button(key_label.c_str(),ImVec2(-1,32))) {
         state.capture_key=static_cast<int>(i);
         state.capture_button=-1;
+        state.capture_joystick_button=-1;
       }
       ImGui::PopID();
       ImGui::TableSetColumnIndex(2);
