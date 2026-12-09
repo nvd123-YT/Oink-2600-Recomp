@@ -243,8 +243,6 @@ recomp::InputState make_input(AppState& state) {
   const bool raw_down=(raw_hat & SDL_HAT_DOWN)!=0 || axis_positive(raw_axis(1));
   const bool raw_left=(raw_hat & SDL_HAT_LEFT)!=0 || axis_negative(raw_axis(0));
   const bool raw_right=(raw_hat & SDL_HAT_RIGHT)!=0 || axis_positive(raw_axis(0));
-  const bool raw_fire=state.joystick && SDL_GetNumJoystickButtons(state.joystick)>0 &&
-      SDL_GetJoystickButton(state.joystick,0);
   auto& p0=input.joysticks[0];
   auto& p1=input.joysticks[1];
   p0={
@@ -252,7 +250,7 @@ recomp::InputState make_input(AppState& state) {
       action_down(state,1,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_down,
       action_down(state,2,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_left,
       action_down(state,3,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_right,
-      action_down(state,4,keys)||raw_fire
+      action_down(state,4,keys)
   };
   p1={action_down(state,5,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
       action_down(state,6,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
@@ -273,9 +271,9 @@ recomp::InputState make_input(AppState& state) {
   }
   for (std::size_t i=0;i<4;++i) {
     const auto decrease=10U+i*2U, increase=11U+i*2U;
-    if (state.key_down[decrease]&&!state.key_down[increase]&&state.paddle_values[i]>0)
+    if (action_down(state,decrease,keys)&&!action_down(state,increase,keys)&&state.paddle_values[i]>0)
       --state.paddle_values[i];
-    if (state.key_down[increase]&&!state.key_down[decrease]&&state.paddle_values[i]<255)
+    if (action_down(state,increase,keys)&&!action_down(state,decrease,keys)&&state.paddle_values[i]<255)
       ++state.paddle_values[i];
   }
   input.paddles=state.paddle_values;
