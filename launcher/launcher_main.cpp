@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <cstdint>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
@@ -517,7 +518,7 @@ void render_game(AppState& state,SDL_Renderer* renderer) {
   if (!state.texture) return;
   if (!SDL_UpdateTexture(state.texture,nullptr,frame.argb_pixels.data(),
       frame.pitch_bytes?static_cast<int>(frame.pitch_bytes):
-        static_cast<int>(frame.width*sizeof(std::uint32_t))) return;
+        static_cast<int>(frame.width*sizeof(std::uint32_t)))) return;
   SDL_SetTextureScaleMode(state.texture,
     state.settings.linear_filter?SDL_SCALEMODE_LINEAR:SDL_SCALEMODE_NEAREST);
   int output_width=0,output_height=0;
