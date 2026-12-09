@@ -314,6 +314,38 @@ void load_saved_rom(AppState& state) {
 void apply_fullscreen(AppState& state) {
   SDL_SetWindowFullscreen(state.window,state.settings.fullscreen);
 }
+
+// SDL3 uses different native coordinate models across platforms. macOS and
+// Wayland commonly expose logical window coordinates with a higher-density
+// renderer target; Windows and X11 commonly expose physical window coordinates
+// and communicate the preferred UI size through the display scale. Keep the
+// renderer in window coordinates, and scale ImGui's sizes by the remaining
+// content scale so both models fill the same client area at a readable size.
+void apply_display_scaling(SDL_Window* window, SDL_Renderer* renderer,
+                           const ImGuiStyle& base_style, float base_font_scale) {
+  float pixel_density=SDL_GetWindowPixelDensity(window);
+  if (!std::isfinite(pixel_density)||pixel_density<=0.0F) pixel_density=1.0F;
+  if (!SDL_SetRenderScale(renderer,pixel_density,pixel_density)) {
+    SDL_Log("Could not apply renderer pixel-density scale %.3f: %s",
+      pixel_density,SDL_GetError());
+  }
+
+  float display_scale=SDL_GetWindowDisplayScale(window);
+  if (!std::isfinite(display_scale)||display_scale<=0.0F)
+    display_scale=pixel_density;
+  const float content_scale=display_scale/pixel_density;
+
+  ImGui::GetStyle()=base_style;
+  ImGui::GetStyle().ScaleAllSizes(content_scale);
+  ImGui::GetIO().FontGlobalScale=base_font_scale*content_scale;
+
+  int window_width=0,window_height=0,pixel_width=0,pixel_height=0;
+  SDL_GetWindowSize(window,&window_width,&window_height);
+  SDL_GetWindowSizeInPixels(window,&pixel_width,&pixel_height);
+  SDL_Log("Display scaling: window=%dx%d pixels=%dx%d pixel-density=%.3f display-scale=%.3f ui-scale=%.3f",
+    window_width,window_height,pixel_width,pixel_height,
+    pixel_density,display_scale,content_scale);
+}
 void draw_video_settings(AppState& state) {
   ImGui::TextWrapped("The game is presented in a corrected 4:3 view. Nearest-neighbour scaling keeps the original pixels crisp.");
   if (ImGui::Checkbox("Integer scaling",&state.settings.integer_scale)) save_settings(state);
@@ -693,6 +725,8 @@ int main() {
   style.WindowBorderSize=0.0F;
   style.FramePadding=ImVec2(12,9);
   style.ItemSpacing=ImVec2(12,10);
+  const ImGuiStyle base_style=style;
+  constexpr float base_font_scale=1.3F;
   if (!ImGui_ImplSDL3_InitForSDLRenderer(window,renderer)||
       !ImGui_ImplSDLRenderer3_Init(renderer)) {
     ImGui::DestroyContext();
@@ -702,6 +736,7 @@ int main() {
     SDL_Quit();
     return 1;
   }
+  apply_display_scaling(window,renderer,base_style,base_font_scale);
 
   AppState state;
   state.game=std::move(game);
@@ -729,6 +764,10 @@ int main() {
     SDL_Event event;
     while (SDL_PollEvent(&event)) {
       ImGui_ImplSDL3_ProcessEvent(&event);
+      if (event.type==SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED||
+          event.type==SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED) {
+        apply_display_scaling(window,renderer,base_style,base_font_scale);
+      }
       if (event.type==SDL_EVENT_QUIT) state.running=false;
       if (event.type==SDL_EVENT_KEY_DOWN&&!event.key.repeat) {
         if (state.capture_key>=0) {
