@@ -1,0 +1,23 @@
+{
+  "schema_version": 1,
+  "project_name": "Oink-USA--Recomp",
+  "tool": "Atari 2600 Recomp",
+  "exporter_version": "0.2.0",
+  "game": {
+    "input_filename": "Oink! (USA).a26",
+    "rom_size_bytes": 4096,
+    "sha256": "16c0c373238d0886c442a713f61883e1bbaf00769d190bf42c33f229c08695d6",
+    "reset_vector": "F000",
+    "mapper": "2K/4K linear",
+    "region": "NTSC initial profile",
+    "controllers": ["joystick", "paddle"]
+  },
+  "native_recompilation": {
+    "status": "static-block-code-generated",
+    "native_instruction_count": 1770,
+    "native_basic_block_count": 498,
+    "dynamic_exit_count": 14,
+    "unsupported_opcode_count": 0
+  },
+  "assets": {"raw_rom_included": false, "cartridge_data_embedded_as_cpp": true}
+}
