@@ -115,6 +115,17 @@ void test_tia_vertical_delay_latch() {
   assert(machine.framebuffer()[40]==0xffffffffU);
 }
 
+void test_ntsc_palette_lookup() {
+  auto machine=make_test_machine();
+  auto& bus=machine.native_cpu_bus();
+  auto cycle=machine.cpu_cycles();
+
+  // TIA color $1E is bright yellow in the standard NTSC palette.
+  write_bus(bus,cycle,0x0009,0x1e);
+  advance_bus(bus,cycle,40);
+  assert(machine.framebuffer()[60]==0xfffcfc54U);
+}
+
 void test_hmove_blanks_only_eight_pixels() {
   auto machine=make_test_machine();
   auto& bus=machine.native_cpu_bus();
@@ -163,6 +174,7 @@ int main() {
   test_joystick_and_fire_inputs();
   test_oink_console_switch_defaults();
   test_tia_vertical_delay_latch();
+  test_ntsc_palette_lookup();
   test_hmove_blanks_only_eight_pixels();
   return 0;
 }
