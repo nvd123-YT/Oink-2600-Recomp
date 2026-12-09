@@ -60,6 +60,7 @@ struct Settings {
   float volume{0.8F};
   std::array<SDL_Scancode,kActionCount> keys{};
   std::array<SDL_GamepadButton,kGamepadActionCount> buttons{};
+  std::array<int,kGamepadActionCount> joystick_buttons{};
   std::array<SDL_GamepadAxis,4> paddle_axes{};
 };
 struct FileDialogResult {
@@ -82,6 +83,7 @@ struct AppState {
   std::array<std::uint8_t,4> paddle_values{128,128,128,128};
   int capture_key{-1};
   int capture_button{-1};
+  int capture_joystick_button{-1};
   bool running{true};
   bool in_game{false};
   bool show_menu{true};
@@ -107,6 +109,8 @@ std::filesystem::path preferences_path() {
 void set_default_controls(Settings& settings) {
   std::copy(std::begin(kDefaultKeys),std::end(kDefaultKeys),settings.keys.begin());
   std::copy(std::begin(kDefaultButtons),std::end(kDefaultButtons),settings.buttons.begin());
+  settings.joystick_buttons.fill(-1);
+  settings.joystick_buttons[4]=0; // First raw joystick button is the conventional fire button.
   std::copy(std::begin(kDefaultPaddleAxes),std::end(kDefaultPaddleAxes),settings.paddle_axes.begin());
 }
 void save_settings(const AppState& state) {
@@ -128,6 +132,8 @@ void save_settings(const AppState& state) {
     out << "key_" << i << '=' << static_cast<int>(state.settings.keys[i]) << '\n';
   for (std::size_t i=0;i<state.settings.buttons.size();++i)
     out << "button_" << i << '=' << static_cast<int>(state.settings.buttons[i]) << '\n';
+  for (std::size_t i=0;i<state.settings.joystick_buttons.size();++i)
+    out << "joystick_button_" << i << '=' << state.settings.joystick_buttons[i] << '\n';
   for (std::size_t i=0;i<state.settings.paddle_axes.size();++i)
     out << "paddle_axis_" << i << '=' << static_cast<int>(state.settings.paddle_axes[i]) << '\n';
 }
@@ -161,6 +167,11 @@ void load_settings(AppState& state) {
         const auto v=std::stoi(value);
         if (i<state.settings.buttons.size() && v>=0 && v<SDL_GAMEPAD_BUTTON_COUNT)
           state.settings.buttons[i]=static_cast<SDL_GamepadButton>(v);
+      } else if (key.rfind("joystick_button_",0)==0) {
+        const auto i=static_cast<std::size_t>(std::stoul(key.substr(16)));
+        const auto v=std::stoi(value);
+        if (i<state.settings.joystick_buttons.size() && v>=-1 && v<256)
+          state.settings.joystick_buttons[i]=v;
       } else if (key.rfind("paddle_axis_",0)==0) {
         const auto i=static_cast<std::size_t>(std::stoul(key.substr(12)));
         const auto v=std::stoi(value);
@@ -198,8 +209,20 @@ std::uint8_t axis_to_paddle(Sint16 value,SDL_GamepadAxis axis) {
   return static_cast<std::uint8_t>(
     (static_cast<std::uint32_t>(static_cast<int>(value)+32768)*255U)/65535U);
 }
-bool action_down(const AppState& state,std::size_t i) {
-  return state.key_down[i] || (i<state.button_down.size() && state.button_down[i]);
+bool action_down(const AppState& state,std::size_t i,const bool* keyboard_state) {
+  const auto scancode=state.settings.keys[i];
+  const bool polled_key=keyboard_state && scancode>SDL_SCANCODE_UNKNOWN &&
+      scancode<SDL_SCANCODE_COUNT && keyboard_state[scancode];
+  const bool keyboard=state.key_down[i]||polled_key;
+  const bool gamepad=i<state.settings.buttons.size() &&
+      (state.button_down[i] || (state.gamepad &&
+       SDL_GetGamepadButton(state.gamepad,state.settings.buttons[i])));
+  const int raw_button=i<state.settings.joystick_buttons.size()
+      ? state.settings.joystick_buttons[i] : -1;
+  const bool joystick=state.joystick && raw_button>=0 &&
+      raw_button<SDL_GetNumJoystickButtons(state.joystick) &&
+      SDL_GetJoystickButton(state.joystick,raw_button);
+  return keyboard||gamepad||joystick;
 }
 recomp::InputState make_input(AppState& state) {
   recomp::InputState input;
@@ -225,21 +248,27 @@ recomp::InputState make_input(AppState& state) {
   auto& p0=input.joysticks[0];
   auto& p1=input.joysticks[1];
   p0={
-      action_down(state,0)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_up,
-      action_down(state,1)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_down,
-      action_down(state,2)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_left,
-      action_down(state,3)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_right,
-      action_down(state,4)||raw_fire
+      action_down(state,0,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_up,
+      action_down(state,1,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_down,
+      action_down(state,2,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_left,
+      action_down(state,3,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_right,
+      action_down(state,4,keys)||raw_fire
   };
-  p1={action_down(state,5)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
-      action_down(state,6)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
-      action_down(state,7)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
-      action_down(state,8)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
-      action_down(state,9)};
+  p1={action_down(state,5,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
+      action_down(state,6,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
+      action_down(state,7,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
+      action_down(state,8,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
+      action_down(state,9,keys)};
   if (state.gamepad) {
     for (std::size_t i=0;i<state.settings.paddle_axes.size();++i) {
       const auto selected=state.settings.paddle_axes[i];
       state.paddle_values[i]=axis_to_paddle(axis(selected),selected);
+    }
+  } else if (state.joystick) {
+    for (int i=0;i<SDL_GetNumJoystickAxes(state.joystick)&&i<4;++i) {
+      const auto raw=SDL_GetJoystickAxis(state.joystick,i);
+      state.paddle_values[static_cast<std::size_t>(i)]=static_cast<std::uint8_t>(
+        (static_cast<std::uint32_t>(static_cast<int>(raw)+32768)*255U)/65535U);
     }
   }
   for (std::size_t i=0;i<4;++i) {
@@ -368,13 +397,14 @@ void draw_audio_settings(AppState& state) {
 void draw_controls(AppState& state) {
   ImGui::TextWrapped("Oink! uses the left controller port for Player 1. Choose a binding, then press the new key or gamepad button.");
   if (state.gamepad) ImGui::Text("Gamepad detected: %s",SDL_GetGamepadName(state.gamepad));
-  else if (state.joystick) ImGui::Text("Controller detected: %s",SDL_GetJoystickName(state.joystick));
-  else ImGui::TextDisabled("No controller detected. Keyboard controls are ready; connect a USB/Bluetooth controller to use it.");
-  if (ImGui::BeginTable("oink_bindings",3,
+  else if (state.joystick) ImGui::Text("Raw controller detected: %s",SDL_GetJoystickName(state.joystick));
+  else ImGui::TextDisabled("No controller detected. Keyboard input works independently; connect a USB/Bluetooth controller to use it.");
+  if (ImGui::BeginTable("oink_bindings",4,
       ImGuiTableFlags_BordersInnerH|ImGuiTableFlags_RowBg|ImGuiTableFlags_SizingStretchProp)) {
-    ImGui::TableSetupColumn("Action",ImGuiTableColumnFlags_WidthStretch,1.2F);
-    ImGui::TableSetupColumn("Keyboard",ImGuiTableColumnFlags_WidthStretch,1.0F);
-    ImGui::TableSetupColumn("Gamepad",ImGuiTableColumnFlags_WidthStretch,1.0F);
+    ImGui::TableSetupColumn("Action",ImGuiTableColumnFlags_WidthStretch,1.15F);
+    ImGui::TableSetupColumn("Keyboard",ImGuiTableColumnFlags_WidthStretch,0.9F);
+    ImGui::TableSetupColumn("SDL Gamepad",ImGuiTableColumnFlags_WidthStretch,0.9F);
+    ImGui::TableSetupColumn("Raw joystick",ImGuiTableColumnFlags_WidthStretch,0.9F);
     ImGui::TableHeadersRow();
     for (std::size_t i=0;i<kActionCount;++i) {
       ImGui::TableNextRow();
@@ -398,6 +428,20 @@ void draw_controls(AppState& state) {
         if (ImGui::Button(button_label.c_str(),ImVec2(-1,32))) {
           state.capture_button=static_cast<int>(i);
           state.capture_key=-1;
+          state.capture_joystick_button=-1;
+        }
+        ImGui::PopID();
+      } else ImGui::TextDisabled("Keyboard / analog");
+      ImGui::TableSetColumnIndex(3);
+      if (i<kGamepadActionCount) {
+        ImGui::PushID(static_cast<int>(200+i));
+        const int mapped=state.settings.joystick_buttons[i];
+        const std::string raw_label=state.capture_joystick_button==static_cast<int>(i)
+          ? "Press a button..." : (mapped<0 ? "Unmapped" : "Button "+std::to_string(mapped+1));
+        if (ImGui::Button(raw_label.c_str(),ImVec2(-1,32))) {
+          state.capture_joystick_button=static_cast<int>(i);
+          state.capture_key=-1;
+          state.capture_button=-1;
         }
         ImGui::PopID();
       } else ImGui::TextDisabled("Keyboard / analog");
@@ -427,6 +471,7 @@ void draw_controls(AppState& state) {
     state.paddle_values.fill(128);
     state.capture_key=-1;
     state.capture_button=-1;
+    state.capture_joystick_button=-1;
     save_settings(state);
   }
 }
@@ -810,12 +855,23 @@ int main() {
             if (state.settings.keys[i]==event.key.scancode) state.key_down[i]=pressed;
         }
       }
+      if (event.type==SDL_EVENT_WINDOW_FOCUS_LOST) {
+        state.key_down.fill(false);
+        state.button_down.fill(false);
+      }
       if (event.type==SDL_EVENT_GAMEPAD_ADDED) {
-        if (state.joystick) {
-          SDL_CloseJoystick(state.joystick);
-          state.joystick=nullptr;
+        if (!state.gamepad) {
+          SDL_Gamepad* opened=SDL_OpenGamepad(event.gdevice.which);
+          if (opened) {
+            if (state.joystick) {
+              SDL_CloseJoystick(state.joystick);
+              state.joystick=nullptr;
+            }
+            state.gamepad=opened;
+          } else {
+            SDL_Log("SDL detected a gamepad but could not open it: %s",SDL_GetError());
+          }
         }
-        if (!state.gamepad) state.gamepad=SDL_OpenGamepad(event.gdevice.which);
         state.button_down.fill(false);
       } else if (event.type==SDL_EVENT_GAMEPAD_REMOVED&&state.gamepad&&
                  SDL_GetGamepadID(state.gamepad)==event.gdevice.which) {
@@ -830,6 +886,14 @@ int main() {
         SDL_CloseJoystick(state.joystick);
         state.joystick=nullptr;
         open_controller();
+      } else if (event.type==SDL_EVENT_JOYSTICK_BUTTON_DOWN&&state.joystick&&
+                 event.jbutton.which==SDL_GetJoystickID(state.joystick)) {
+        if (state.capture_joystick_button>=0) {
+          state.settings.joystick_buttons[static_cast<std::size_t>(state.capture_joystick_button)]=
+            static_cast<int>(event.jbutton.button);
+          state.capture_joystick_button=-1;
+          save_settings(state);
+        }
       } else if ((event.type==SDL_EVENT_GAMEPAD_BUTTON_DOWN||
                   event.type==SDL_EVENT_GAMEPAD_BUTTON_UP)&&state.gamepad&&
                  event.gbutton.which==SDL_GetGamepadID(state.gamepad)) {
