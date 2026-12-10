@@ -332,10 +332,28 @@ recomp::InputState make_input(AppState& state) {
   std::array<ri_device,1> devices{};
   std::array<std::uint8_t,RI_MAX_KEYS> keys{};
   (void)update_input_snapshot(state,devices,keys);
+  // Read the mapped controls directly from the live SDL snapshot as well as
+  // the shared input core. This keeps the native Atari game responsive even
+  // when a platform's SDL device/source assignment differs from the core's
+  // preferred source policy.
   std::uint32_t actions=state.input_core?ri_sample(state.input_core,0):0U;
-  // The frame latch is a deliberate one-frame fallback for very short presses.
-  for (std::size_t i=0;i<kActionCount;++i)
-    if (state.action_pressed_latch[i]) actions|=1U<<i;
+  for (std::size_t i=0;i<kActionCount;++i) {
+    const auto key=static_cast<unsigned>(state.settings.keys[i]);
+    bool pressed=state.key_down[i]||state.action_pressed_latch[i]||
+        (key<keys.size()&&keys[key]!=0);
+    if (i<kGamepadActionCount) {
+      if (state.gamepad) {
+        const auto button=state.settings.buttons[i];
+        if (button>=0&&button<SDL_GAMEPAD_BUTTON_COUNT)
+          pressed=pressed||SDL_GetGamepadButton(state.gamepad,button);
+      } else if (state.joystick) {
+        const int button=state.settings.joystick_buttons[i];
+        if (button>=0&&button<SDL_GetNumJoystickButtons(state.joystick))
+          pressed=pressed||SDL_GetJoystickButton(state.joystick,button);
+      }
+    }
+    if (pressed) actions|=1U<<i;
+  }
   state.last_host_actions=actions;
 
   const auto axis=[&state](SDL_GamepadAxis selected)->Sint16 {
