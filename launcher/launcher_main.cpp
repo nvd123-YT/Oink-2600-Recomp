@@ -23,7 +23,7 @@
 namespace {
 constexpr std::size_t kActionCount = 18;
 constexpr std::size_t kGamepadActionCount = 10;
-constexpr std::uint32_t kConsoleSwitchPulseFrames=2;
+constexpr std::uint32_t kConsoleSwitchPulseFrames=8;
 constexpr std::uint32_t kStartupResetDelayFrames=60;
 constexpr const char* kActionNames[kActionCount] = {
   "Joystick 1 Up","Joystick 1 Down","Joystick 1 Left","Joystick 1 Right","Joystick 1 Fire",
