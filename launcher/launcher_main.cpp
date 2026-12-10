@@ -218,21 +218,6 @@ std::uint8_t axis_to_paddle(Sint16 value,SDL_GamepadAxis axis) {
   return static_cast<std::uint8_t>(
     (static_cast<std::uint32_t>(static_cast<int>(value)+32768)*255U)/65535U);
 }
-bool action_down(const AppState& state,std::size_t i,const bool* keyboard_state) {
-  const auto scancode=state.settings.keys[i];
-  const bool polled_key=keyboard_state && scancode>SDL_SCANCODE_UNKNOWN &&
-      scancode<SDL_SCANCODE_COUNT && keyboard_state[scancode];
-  const bool keyboard=state.key_down[i]||polled_key||state.action_pressed_latch[i];
-  const bool gamepad=i<state.settings.buttons.size() &&
-      (state.button_down[i] || (state.gamepad &&
-       SDL_GetGamepadButton(state.gamepad,state.settings.buttons[i])));
-  const int raw_button=i<state.settings.joystick_buttons.size()
-      ? state.settings.joystick_buttons[i] : -1;
-  const bool joystick=state.joystick && raw_button>=0 &&
-      raw_button<SDL_GetNumJoystickButtons(state.joystick) &&
-      SDL_GetJoystickButton(state.joystick,raw_button);
-  return keyboard||gamepad||joystick;
-}
 void configure_input_profile(AppState& state,bool has_device) {
   if (!state.input_core) return;
   ri_player profile{};
