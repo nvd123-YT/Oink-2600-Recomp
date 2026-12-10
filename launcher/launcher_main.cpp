@@ -1,4 +1,5 @@
 #include "launcher/game_api.hpp"
+#include "recomp_input.h"
 #include <SDL3/SDL.h>
 #include <imgui.h>
 #include <imgui_impl_sdl3.h>
@@ -12,6 +13,7 @@
 #include <iterator>
 #include <mutex>
 #include <string>
+#include <string_view>
 #include <utility>
 
 #ifndef GAME_LAUNCHER_PROJECT_NAME
@@ -84,6 +86,10 @@ struct AppState {
   std::array<bool,kActionCount> action_pressed_latch{};
   std::array<bool,kGamepadActionCount> button_down{};
   std::array<std::uint8_t,4> paddle_values{128,128,128,128};
+  ri_context* input_core{};
+  std::uint32_t last_host_actions{};
+  std::string input_device_name{"Keyboard"};
+  recomp::InputDiagnostics input_trace{};
   int capture_key{-1};
   int capture_button{-1};
   int capture_joystick_button{-1};
@@ -227,39 +233,147 @@ bool action_down(const AppState& state,std::size_t i,const bool* keyboard_state)
       SDL_GetJoystickButton(state.joystick,raw_button);
   return keyboard||gamepad||joystick;
 }
+void configure_input_profile(AppState& state,bool has_device) {
+  if (!state.input_core) return;
+  ri_player profile{};
+  if (!ri_get_player(state.input_core,0,&profile)) return;
+  profile.sources=RI_SOURCE_KEYBOARD|(has_device?RI_SOURCE_GAMEPAD:RI_SOURCE_NONE);
+  profile.deadzone_pct=25;
+  profile.deadzone_raw=0;
+  for (std::size_t i=0;i<kActionCount;++i) {
+    const auto key=static_cast<unsigned>(state.settings.keys[i]);
+    profile.key_binding[i]=key<RI_MAX_KEYS?static_cast<std::uint16_t>(key):0;
+    profile.pad_binding[i]=0;
+    if (i<kGamepadActionCount) {
+      if (state.gamepad) {
+        const auto button=static_cast<unsigned>(state.settings.buttons[i]);
+        if (button<32U) profile.pad_binding[i]=RI_BUTTON(button);
+      } else if (state.joystick) {
+        const int button=state.settings.joystick_buttons[i];
+        if (button>=0&&button<32) profile.pad_binding[i]=RI_BUTTON(static_cast<unsigned>(button));
+      }
+    }
+  }
+  (void)ri_configure(state.input_core,0,&profile);
+}
+std::size_t update_input_snapshot(AppState& state,std::array<ri_device,1>& devices,
+                                  std::array<std::uint8_t,RI_MAX_KEYS>& keys) {
+  int key_count=0;
+  const Uint8* physical_keys=SDL_GetKeyboardState(&key_count);
+  if (physical_keys&&key_count>0) {
+    const auto count=std::min<std::size_t>(static_cast<std::size_t>(key_count),keys.size());
+    for (std::size_t i=0;i<count;++i) keys[i]=physical_keys[i]?1U:0U;
+  }
+  // Preserve short key taps and gamepad-button taps that happen between two
+  // emulated frames. The core consumes the resulting host-owned snapshot.
+  for (std::size_t i=0;i<kActionCount;++i) {
+    const auto key=static_cast<unsigned>(state.settings.keys[i]);
+    if ((state.key_down[i]||state.action_pressed_latch[i])&&key<keys.size())
+      keys[key]=1;
+  }
+
+  std::size_t count=0;
+  ri_device device{};
+  if (state.gamepad) {
+    const SDL_JoystickID id=SDL_GetGamepadID(state.gamepad);
+    if (id>=0) {
+      device.id=static_cast<std::uint32_t>(id);
+      const char* name=SDL_GetGamepadName(state.gamepad);
+      if (name) SDL_strlcpy(device.name,name,sizeof(device.name));
+      const SDL_GUID guid=SDL_GetGamepadGUIDForID(id);
+      SDL_GUIDToString(guid,device.guid,static_cast<int>(sizeof(device.guid)));
+      for (unsigned button=0;button<static_cast<unsigned>(SDL_GAMEPAD_BUTTON_COUNT)&&button<32U;++button) {
+        if (SDL_GetGamepadButton(state.gamepad,static_cast<SDL_GamepadButton>(button)))
+          device.buttons|=1U<<button;
+      }
+      for (unsigned axis=0;axis<RI_MAX_AXES&&axis<static_cast<unsigned>(SDL_GAMEPAD_AXIS_COUNT);++axis)
+        device.axes[axis]=static_cast<std::int16_t>(
+          SDL_GetGamepadAxis(state.gamepad,static_cast<SDL_GamepadAxis>(axis)));
+      devices[0]=device;
+      count=1;
+      state.input_device_name=name?name:"Gamepad";
+    }
+  } else if (state.joystick) {
+    const SDL_JoystickID id=SDL_GetJoystickID(state.joystick);
+    if (id>=0) {
+      device.id=static_cast<std::uint32_t>(id);
+      const char* name=SDL_GetJoystickName(state.joystick);
+      if (name) SDL_strlcpy(device.name,name,sizeof(device.name));
+      const SDL_GUID guid=SDL_GetJoystickGUID(state.joystick);
+      SDL_GUIDToString(guid,device.guid,static_cast<int>(sizeof(device.guid)));
+      const int button_count=std::min(SDL_GetNumJoystickButtons(state.joystick),32);
+      for (int button=0;button<button_count;++button) {
+        if (SDL_GetJoystickButton(state.joystick,button))
+          device.buttons|=1U<<static_cast<unsigned>(button);
+      }
+      const int axis_count=std::min(SDL_GetNumJoystickAxes(state.joystick),RI_MAX_AXES);
+      for (int axis=0;axis<axis_count;++axis)
+        device.axes[static_cast<std::size_t>(axis)]=static_cast<std::int16_t>(
+          SDL_GetJoystickAxis(state.joystick,axis));
+      devices[0]=device;
+      count=1;
+      state.input_device_name=name?name:"Raw controller";
+    }
+  } else {
+    state.input_device_name="Keyboard";
+  }
+
+  if (!state.input_core) return count;
+  ri_update(state.input_core,count?devices.data():nullptr,count,keys.data(),keys.size());
+  ri_player profile{};
+  if (ri_get_player(state.input_core,0,&profile)) {
+    std::uint32_t selected_id=0;
+    const bool assigned=ri_player_device_id(state.input_core,0,&selected_id)!=0;
+    const bool same_device=count&&assigned&&selected_id==devices[0].id;
+    if (count&&!same_device)
+      (void)ri_assign(state.input_core,0,RI_SOURCE_KEYBOARD|RI_SOURCE_GAMEPAD,devices[0].id);
+    else if (!count&&profile.sources!=(RI_SOURCE_KEYBOARD))
+      (void)ri_assign(state.input_core,0,RI_SOURCE_KEYBOARD,0);
+  }
+  configure_input_profile(state,count!=0);
+  return count;
+}
 recomp::InputState make_input(AppState& state) {
   recomp::InputState input;
-  // Combine event-driven state with SDL's current snapshot. Either path can
-  // report a held key, so a missed key event cannot suppress real input.
-  const auto* keys=SDL_GetKeyboardState(nullptr);
+  std::array<ri_device,1> devices{};
+  std::array<std::uint8_t,RI_MAX_KEYS> keys{};
+  (void)update_input_snapshot(state,devices,keys);
+  std::uint32_t actions=state.input_core?ri_sample(state.input_core,0):0U;
+  // The frame latch is a deliberate one-frame fallback for very short presses.
+  for (std::size_t i=0;i<kActionCount;++i)
+    if (state.action_pressed_latch[i]) actions|=1U<<i;
+  state.last_host_actions=actions;
+
   const auto axis=[&state](SDL_GamepadAxis selected)->Sint16 {
     return state.gamepad ? SDL_GetGamepadAxis(state.gamepad,selected) : 0;
   };
   const auto raw_axis=[&state](int index)->Sint16 {
-    return state.joystick && index < SDL_GetNumJoystickAxes(state.joystick)
-        ? SDL_GetJoystickAxis(state.joystick,index) : 0;
+    return state.joystick&&index<SDL_GetNumJoystickAxes(state.joystick)
+        ?SDL_GetJoystickAxis(state.joystick,index):0;
   };
   Uint8 raw_hat=0;
-  if (state.joystick && SDL_GetNumJoystickHats(state.joystick)>0)
+  if (state.joystick&&SDL_GetNumJoystickHats(state.joystick)>0)
     raw_hat=SDL_GetJoystickHat(state.joystick,0);
-  const bool raw_up=(raw_hat & SDL_HAT_UP)!=0 || axis_negative(raw_axis(1));
-  const bool raw_down=(raw_hat & SDL_HAT_DOWN)!=0 || axis_positive(raw_axis(1));
-  const bool raw_left=(raw_hat & SDL_HAT_LEFT)!=0 || axis_negative(raw_axis(0));
-  const bool raw_right=(raw_hat & SDL_HAT_RIGHT)!=0 || axis_positive(raw_axis(0));
+  const bool raw_up=(raw_hat&SDL_HAT_UP)!=0||axis_negative(raw_axis(1));
+  const bool raw_down=(raw_hat&SDL_HAT_DOWN)!=0||axis_positive(raw_axis(1));
+  const bool raw_left=(raw_hat&SDL_HAT_LEFT)!=0||axis_negative(raw_axis(0));
+  const bool raw_right=(raw_hat&SDL_HAT_RIGHT)!=0||axis_positive(raw_axis(0));
   auto& p0=input.joysticks[0];
   auto& p1=input.joysticks[1];
   p0={
-      action_down(state,0,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_up,
-      action_down(state,1,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_down,
-      action_down(state,2,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_left,
-      action_down(state,3,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_right,
-      action_down(state,4,keys)
+    (actions& (1U<<0))!=0||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_up,
+    (actions& (1U<<1))!=0||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTY))||raw_down,
+    (actions& (1U<<2))!=0||axis_negative(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_left,
+    (actions& (1U<<3))!=0||axis_positive(axis(SDL_GAMEPAD_AXIS_LEFTX))||raw_right,
+    (actions& (1U<<4))!=0
   };
-  p1={action_down(state,5,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
-      action_down(state,6,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
-      action_down(state,7,keys)||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
-      action_down(state,8,keys)||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
-      action_down(state,9,keys)};
+  p1={
+    (actions&(1U<<5))!=0||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
+    (actions&(1U<<6))!=0||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTY)),
+    (actions&(1U<<7))!=0||axis_negative(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
+    (actions&(1U<<8))!=0||axis_positive(axis(SDL_GAMEPAD_AXIS_RIGHTX)),
+    (actions&(1U<<9))!=0
+  };
   if (state.gamepad) {
     for (std::size_t i=0;i<state.settings.paddle_axes.size();++i) {
       const auto selected=state.settings.paddle_axes[i];
@@ -273,17 +387,17 @@ recomp::InputState make_input(AppState& state) {
     }
   }
   for (std::size_t i=0;i<4;++i) {
-    const auto decrease=10U+i*2U, increase=11U+i*2U;
-    if (action_down(state,decrease,keys)&&!action_down(state,increase,keys)&&state.paddle_values[i]>0)
+    const auto decrease=10U+i*2U,increase=11U+i*2U;
+    if ((actions&(1U<<decrease))&&!((actions&(1U<<increase)))&&state.paddle_values[i]>0)
       --state.paddle_values[i];
-    if (action_down(state,increase,keys)&&!action_down(state,decrease,keys)&&state.paddle_values[i]<255)
+    if ((actions&(1U<<increase))&&!((actions&(1U<<decrease)))&&state.paddle_values[i]<255)
       ++state.paddle_values[i];
   }
   input.paddles=state.paddle_values;
   input.paddle_fire={p0.fire,p1.fire};
   input.reset_pressed=state.pending_reset_pulse;
   input.select_pressed=state.pending_select_pulse;
-  input.color_pressed=keys&&keys[SDL_SCANCODE_F1]!=0;
+  input.color_pressed=keys[SDL_SCANCODE_F1]!=0;
   input.left_difficulty_b=state.settings.left_difficulty_b;
   input.right_difficulty_b=state.settings.right_difficulty_b;
   return input;
