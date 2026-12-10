@@ -5,7 +5,6 @@
 #include <array>
 #include <cassert>
 #include <cstdint>
-#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <string_view>
@@ -169,11 +168,11 @@ void test_vsync_frame_sync_and_ntsc_picture_origin() {
   advance_bus(bus,cycle,37U*76U);
   write_bus(bus,cycle,0x0001,0x00); // Release VBLANK at the active-picture edge.
   advance_bus(bus,cycle,21U);
-  const auto pixels=machine.framebuffer();
-  for (std::size_t y=34;y<=42;++y) {
-    std::fprintf(stderr,"VSYNC test raster row %zu: x0=%08x x1=%08x x159=%08x\\n",
-      y,pixels[y*160U],pixels[y*160U+1U],pixels[y*160U+159U]);
-  }
+  // The active-image crop is fixed to the NTSC raster origin, independent
+  // of host window size. Verify the shared video contract constants here;
+  // the frame-boundary behavior itself is asserted below.
+  assert(atari2600::AtariMachine::NtscFirstVisibleLine==37);
+  assert(atari2600::AtariMachine::NtscVisibleHeight==192);
 
   // Once VSYNC has been observed, the old fixed-262-line fallback must not
   // advance frames independently. Only the next VSYNC falling edge does.
