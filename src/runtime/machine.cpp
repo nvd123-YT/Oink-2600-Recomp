@@ -46,6 +46,10 @@ struct Tia {
   int color_clock{};
   int scanline{};
   std::uint64_t frames{};
+  // The 2600 CPU generates vertical timing in software. Once this TIA has
+  // seen VSYNC asserted, the falling edge (VSYNC cleared) is the authoritative
+  // start of scanline 0; a fixed line-count frame is only a pre-sync fallback.
+  bool vsync_seen{};
   bool wsync_pending{};
   std::array<std::uint8_t,2> delayed_player_graphics{0,0};
   bool delayed_ball_enable{false};
@@ -216,7 +220,11 @@ struct Tia {
     if (color_clock >= ColorClocksPerLine) {
       color_clock = 0;
       ++scanline;
-      if (scanline >= Height) {
+      if (scanline < Height) ++scanline;
+      if (scanline >= Height && !vsync_seen) {
+        // Keep startup/test cartridges without a VSYNC routine usable. Oink
+        // switches to software-defined frame boundaries as soon as it pulses
+        // VSYNC, preventing even a one-line error from accumulating per frame.
         scanline = 0;
         ++frames;
       }
@@ -305,6 +313,7 @@ struct Tia {
     color_clock = 0;
     scanline = 0;
     frames = 0;
+    vsync_seen = false;
     wsync_pending = false;
     delayed_player_graphics = {0,0};
     delayed_ball_enable = false;
@@ -361,6 +370,18 @@ struct Tia {
         delayed_player_graphics[0] = reg[0x1b];
         delayed_ball_enable = (reg[0x1f] & 0x02U) != 0;
         break;
+      case 0x00: {
+        const bool was_vsync = (previous & 0x02U) != 0;
+        const bool is_vsync = (value & 0x02U) != 0;
+        if (is_vsync) vsync_seen = true;
+        if (was_vsync && !is_vsync) {
+          // Stella's raster origin is the scanline on which VSYNC is cleared.
+          // Oink asserts VSYNC for three WSYNCs, then clears it at line start.
+          scanline = 0;
+          ++frames;
+        }
+        break;
+      }
       case 0x01:
         if ((value & 0x80U) != 0) {
           paddle_charge_cycles = 0;
