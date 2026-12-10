@@ -517,9 +517,15 @@ struct AtariMachine::Impl {
     if ((address & 0x0080U) != 0) {
       if ((address & 0x0200U) != 0) {
         const auto value = riot.read(address);
-        if ((address & 0x001fU) == 0x00U) {
+        const auto register_address=address & 0x001fU;
+        if (register_address==0x00U) {
           ++input_reads.swcha_reads;
-          input_reads.last_swcha = value;
+          input_reads.last_swcha=value;
+        } else if (register_address==0x02U) {
+          ++input_reads.swchb_reads;
+          input_reads.last_swchb=value;
+          if ((value&0x01U)==0) ++input_reads.reset_asserted_reads;
+          if ((value&0x02U)==0) ++input_reads.select_asserted_reads;
         }
         return value;
       }
@@ -593,7 +599,11 @@ void AtariMachine::reset() {
   impl_->elapsed_cycles = 0;
   impl_->instruction_start = 0;
   impl_->error.clear();
-  impl_->input_reads = {0,0,0,0xff,0x80,0x80};
+  impl_->input_reads={};
+  impl_->input_reads.last_swcha=0xff;
+  impl_->input_reads.last_swchb=0xff;
+  impl_->input_reads.last_fire1=0x80;
+  impl_->input_reads.last_fire2=0x80;
   impl_->update_inputs();
   impl_->cpu = {};
   impl_->cpu.sp = 0xfd;
