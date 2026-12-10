@@ -220,7 +220,6 @@ struct Tia {
     if (color_clock >= ColorClocksPerLine) {
       color_clock = 0;
       ++scanline;
-      if (scanline < Height) ++scanline;
       if (scanline >= Height && !vsync_seen) {
         // Keep startup/test cartridges without a VSYNC routine usable. Oink
         // switches to software-defined frame boundaries as soon as it pulses
