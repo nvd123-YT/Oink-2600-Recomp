@@ -147,24 +147,27 @@ void test_vsync_frame_sync_and_ntsc_picture_origin() {
   auto machine=make_test_machine();
   auto& bus=machine.native_cpu_bus();
   auto cycle=machine.cpu_cycles();
-
-  // The synthetic power-on reset consumes seven CPU cycles; align to the
-  // beginning of a scanline before measuring the three-line VSYNC pulse.
-  advance_bus(bus,cycle,76U-static_cast<unsigned>(cycle%76U));
+  const auto align_to_scanline=[&]() {
+    const auto remainder=static_cast<unsigned>(cycle%76U);
+    if (remainder!=0U) advance_bus(bus,cycle,76U-remainder);
+  };
 
   write_bus(bus,cycle,0x0009,0x0e); // Bright neutral background.
+  align_to_scanline();
   write_bus(bus,cycle,0x0001,0x02); // Assert VBLANK through the top border.
-  write_bus(bus,cycle,0x0000,0x02); // Assert VSYNC.
-
-  // Keep VSYNC asserted for three complete scanlines, then clear it.
-  advance_bus(bus,cycle,3U*76U-3U);
-  write_bus(bus,cycle,0x0000,0x00);
+  align_to_scanline();
+  write_bus(bus,cycle,0x0000,0x02); // Assert VSYNC at a scanline boundary.
+  align_to_scanline();              // Complete the first VSYNC scanline.
+  advance_bus(bus,cycle,2U*76U);    // Two more complete VSYNC scanlines.
+  write_bus(bus,cycle,0x0000,0x00); // Falling edge starts raster line zero.
   assert(machine.frame_count()==1U);
 
-  // The first 37 scanlines after VSYNC clear are vertical blank.
+  // The first 37 scanlines after VSYNC clear are vertical blank. The
+  // one-cycle register write leaves the bus at color clock 3; another 21
+  // cycles reaches color clock 66, just before the first visible pixel clock.
   advance_bus(bus,cycle,37U*76U);
   write_bus(bus,cycle,0x0001,0x00); // Release VBLANK at the active-picture edge.
-  advance_bus(bus,cycle,21U);      // Clock through color clock 68 to pixel x=0.
+  advance_bus(bus,cycle,21U);
   const auto pixels=machine.framebuffer();
   assert(pixels[36U*160U]==0xff000000U);
   assert(pixels[37U*160U]==0xffecececU);
