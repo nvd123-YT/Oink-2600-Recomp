@@ -84,7 +84,6 @@ struct AppState {
   // Preserve a tap until one emulated frame consumes it. SDL can deliver a
   // down+up pair between two 60 Hz game frames, which held-state alone loses.
   std::array<bool,kActionCount> action_pressed_latch{};
-  std::array<bool,kGamepadActionCount> button_down{};
   std::array<std::uint8_t,4> paddle_values{128,128,128,128};
   ri_context* input_core{};
   std::uint32_t last_host_actions{};
@@ -568,7 +567,6 @@ void draw_controls(AppState& state) {
   if (ImGui::Button("Restore default controls",ImVec2(240,40))) {
     set_default_controls(state.settings);
     state.key_down.fill(false);
-    state.button_down.fill(false);
     state.paddle_values.fill(128);
     state.capture_key=-1;
     state.capture_button=-1;
@@ -986,7 +984,6 @@ int main() {
       }
       if (event.type==SDL_EVENT_WINDOW_FOCUS_LOST) {
         state.key_down.fill(false);
-        state.button_down.fill(false);
       }
       if (event.type==SDL_EVENT_GAMEPAD_ADDED) {
         if (!state.gamepad) {
@@ -1001,12 +998,10 @@ int main() {
             SDL_Log("SDL detected a gamepad but could not open it: %s",SDL_GetError());
           }
         }
-        state.button_down.fill(false);
       } else if (event.type==SDL_EVENT_GAMEPAD_REMOVED&&state.gamepad&&
                  SDL_GetGamepadID(state.gamepad)==event.gdevice.which) {
         SDL_CloseGamepad(state.gamepad);
         state.gamepad=nullptr;
-        state.button_down.fill(false);
         open_controller();
       } else if (event.type==SDL_EVENT_JOYSTICK_ADDED) {
         open_controller();
@@ -1035,12 +1030,10 @@ int main() {
         if (pressed&&state.capture_button>=0) {
           state.settings.buttons[static_cast<std::size_t>(state.capture_button)]=button;
           state.capture_button=-1;
-          state.button_down.fill(false);
           save_settings(state);
         } else {
           for (std::size_t i=0;i<state.settings.buttons.size();++i) {
             if (state.settings.buttons[i]!=button) continue;
-            state.button_down[i]=pressed;
             if (pressed&&state.in_game&&!state.paused)
               state.action_pressed_latch[i]=true;
           }
