@@ -75,9 +75,12 @@ public:
   recomp::VideoFrame video_frame() const override {
     constexpr std::uint32_t width =
       static_cast<std::uint32_t>(atari2600::AtariMachine::ScreenWidth);
-    constexpr std::uint32_t height = 192;
+    constexpr std::uint32_t height =
+      static_cast<std::uint32_t>(atari2600::AtariMachine::NtscVisibleHeight);
+    // The NTSC Atari picture begins after the 37-line VBLANK interval.
+    // This origin is aligned by the TIA when the ROM clears VSYNC.
     constexpr std::size_t first_visible_line =
-      static_cast<std::size_t>((atari2600::AtariMachine::NtscHeight - 192) / 2);
+      static_cast<std::size_t>(atari2600::AtariMachine::NtscFirstVisibleLine);
     const auto pixels = machine_.framebuffer();
     const auto first_pixel = first_visible_line * width;
     return {width,height,width*static_cast<std::uint32_t>(sizeof(std::uint32_t)),
