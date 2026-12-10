@@ -21,15 +21,16 @@ This is a title-specific native recompilation, not a general-purpose emulator. I
 Oink! uses the left joystick port for Player 1. Defaults:
 - Move: arrow keys or the left stick / D-pad.
 - Fire / grab: Space or the first button on an unmapped raw controller.
-- F2 or the in-game RESET GAME button: pulses the Atari console RESET switch.
-- Tab or SELECT MODE: pulses the Atari SELECT switch to cycle game modes.
+- The on-screen RESET button (or F2 while playing): performs a full game restart, including a fresh Atari power-on reset.
+- The on-screen MODE button (or Tab while playing): pulses the Atari SELECT switch to cycle game modes.
+- Press Escape while playing to pause and open the launcher/settings screen; choose RESUME GAME to return. During gameplay, only RESET and MODE remain visible.
 
 **Starting a round:** START GAME boots the cartridge first, then presses the Atari
 console RESET switch after the ROM has had time to initialize. Wait for the Pig
 to walk to the center of its house, then move the joystick to bring out the Wolf
 and start the auction. Press the fire button to grab an object; release it to
-drop the object as a patch. F2 and the in-game RESET GAME button send the
-console-switch input without rebooting the emulated CPU.
+drop the object as a patch. RESET/F2 restart the emulated Atari from its power-on
+state; MODE/Tab sends the console SELECT input.
 
 Both Atari difficulty switches default to B, which is the game's standard setting. They can be changed from the launcher's Controls tab.
 
