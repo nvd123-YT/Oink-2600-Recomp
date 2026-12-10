@@ -87,6 +87,18 @@ void test_joystick_and_fire_inputs() {
   (void)read_bus(bus,cycle,0x000d);
   reads=machine.input_read_diagnostics();
   assert(reads.last_fire1==0x80U && reads.last_fire2==0x80U);
+
+  // Diagnostics expose the exact input bytes the Oink ROM stores for its
+  // left/right sticks, plus the RIOT direction-register configuration.
+  write_bus(bus,cycle,0x0084,0x0e);
+  write_bus(bus,cycle,0x0085,0x0f);
+  write_bus(bus,cycle,0x00dd,0x00);
+  reads=machine.input_read_diagnostics();
+  assert(reads.swacnt==0x00U);
+  assert(reads.swcha_output==0xffU);
+  assert(reads.ram_84==0x0eU && reads.ram_85==0x0fU);
+  assert(reads.ram_dd==0x00U);
+  assert(reads.cpu_pc==0xf000U);
 }
 
 void test_oink_console_switch_defaults() {
