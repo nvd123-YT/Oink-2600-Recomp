@@ -23,7 +23,8 @@
 namespace {
 constexpr std::size_t kActionCount = 18;
 constexpr std::size_t kGamepadActionCount = 10;
-constexpr std::uint32_t kConsoleSwitchPulseFrames=8;
+constexpr std::uint32_t kConsoleSwitchPulseMaxFrames=180;
+constexpr std::uint32_t kConsoleSwitchPulseFramesAfterRead=8;
 constexpr std::uint32_t kStartupResetDelayFrames=60;
 constexpr const char* kActionNames[kActionCount] = {
   "Joystick 1 Up","Joystick 1 Down","Joystick 1 Left","Joystick 1 Right","Joystick 1 Fire",
@@ -105,6 +106,9 @@ struct AppState {
   // reset line. Let the ROM finish booting before asserting it.
   std::uint32_t startup_reset_delay_frames{};
   std::uint32_t reset_frames_remaining{};
+  std::uint64_t reset_asserted_reads_before{};
+  bool reset_seen_by_rom{false};
+  bool reset_timed_out{false};
   bool pending_select_pulse{false};
   bool rom_valid{false};
   std::string rom_path;
@@ -120,6 +124,14 @@ std::filesystem::path preferences_path() {
   const auto result = std::filesystem::path(base)/"settings.ini";
   SDL_free(base);
   return result;
+}
+void request_console_reset(AppState& state) {
+  // Hold Reset until Oink actually samples SWCHB bit 0 low. Allow up to
+  // three seconds in case the game polls the console switches infrequently.
+  state.reset_asserted_reads_before=state.input_trace.reset_asserted_reads;
+  state.reset_seen_by_rom=false;
+  state.reset_timed_out=false;
+  state.reset_frames_remaining=kConsoleSwitchPulseMaxFrames;
 }
 void set_default_controls(Settings& settings) {
   std::copy(std::begin(kDefaultKeys),std::end(kDefaultKeys),settings.keys.begin());
@@ -463,6 +475,8 @@ void process_file_dialog_result(AppState& state) {
     state.game_started=false;
     state.startup_reset_delay_frames=0;
     state.reset_frames_remaining=0;
+    state.reset_seen_by_rom=false;
+    state.reset_timed_out=false;
     state.runtime_error.clear();
     save_settings(state);
   }
@@ -618,6 +632,8 @@ void start_or_resume_game(AppState& state) {
     state.game_started=true;
     state.startup_reset_delay_frames=kStartupResetDelayFrames;
     state.reset_frames_remaining=0;
+    state.reset_seen_by_rom=false;
+    state.reset_timed_out=false;
     state.runtime_error.clear();
   }
   state.paused=false;
@@ -797,7 +813,7 @@ void draw_game_hud(AppState& state) {
   ImGui::SameLine();
   if (ImGui::Button("RESET GAME")) {
     state.startup_reset_delay_frames=0;
-    state.reset_frames_remaining=kConsoleSwitchPulseFrames;
+    request_console_reset(state);
     state.runtime_error.clear();
     state.paused=false;
   }
@@ -824,17 +840,25 @@ void draw_game_hud(AppState& state) {
       applied.joysticks[0].up?"DOWN":"--",applied.joysticks[0].down?"DOWN":"--",
       applied.joysticks[0].left?"DOWN":"--",applied.joysticks[0].right?"DOWN":"--",
       applied.joysticks[0].fire?"DOWN":"--");
-    ImGui::Text("Atari SWCHA reads: %llu  last value: 0x%02X",
-      static_cast<unsigned long long>(trace.swcha_reads),trace.last_swcha);
+    ImGui::Text("Atari SWCHA reads: %llu  last value: 0x%02X  SWACNT: 0x%02X",
+      static_cast<unsigned long long>(trace.swcha_reads),trace.last_swcha,trace.swacnt);
     ImGui::Text("Atari SWCHB reads: %llu  Reset-low samples: %llu  last: 0x%02X",
       static_cast<unsigned long long>(trace.swchb_reads),
       static_cast<unsigned long long>(trace.reset_asserted_reads),trace.last_swchb);
+    ImGui::Text("Oink input cache: $84=%02X  $85=%02X  active player $DD=%02X",
+      trace.ram_84,trace.ram_85,trace.ram_dd);
+    ImGui::Text("Guest CPU: PC=%04X  A=%02X X=%02X Y=%02X SP=%02X P=%02X",
+      trace.cpu_pc,trace.cpu_a,trace.cpu_x,trace.cpu_y,trace.cpu_sp,trace.cpu_status);
     if (state.startup_reset_delay_frames>0)
       ImGui::Text("Booting Oink before Reset: %u frames remaining",
         state.startup_reset_delay_frames);
     else if (state.reset_frames_remaining>0)
-      ImGui::Text("Console Reset switch active: %u frames remaining",
-        state.reset_frames_remaining);
+      ImGui::Text("Waiting for Oink to sample Reset: %u frame budget  %s",
+        state.reset_frames_remaining,state.reset_seen_by_rom?"(ROM saw Reset)":"(not sampled yet)");
+    else if (state.reset_seen_by_rom)
+      ImGui::TextColored(ImVec4(0.30F,0.86F,0.52F,1.0F),"Oink sampled the Reset switch.");
+    else if (state.reset_timed_out)
+      ImGui::TextColored(ImVec4(1.0F,0.45F,0.30F,1.0F),"Oink did not read Reset while it was held.");
     ImGui::Text("Atari INPT4 / Fire reads: %llu  last value: 0x%02X",
       static_cast<unsigned long long>(trace.fire1_reads),trace.last_fire1);
     ImGui::TextDisabled("Atari input ports are active-low: 0x00 = pressed, 0x80 = released.");
@@ -1013,7 +1037,7 @@ int main() {
             state.show_menu=true;
           } else if (event.key.key==SDLK_F2&&state.game->is_loaded()) {
             state.startup_reset_delay_frames=0;
-            state.reset_frames_remaining=kConsoleSwitchPulseFrames;
+            request_console_reset(state);
             state.runtime_error.clear();
             state.paused=false;
           } else if (event.key.key==SDLK_TAB&&state.in_game) {
@@ -1105,11 +1129,18 @@ int main() {
       // previous frame; held inputs remain active through their live state.
       state.action_pressed_latch.fill(false);
       if (state.reset_frames_remaining>0) {
+        if (state.input_trace.reset_asserted_reads>state.reset_asserted_reads_before) {
+          state.reset_seen_by_rom=true;
+          if (state.reset_frames_remaining>kConsoleSwitchPulseFramesAfterRead)
+            state.reset_frames_remaining=kConsoleSwitchPulseFramesAfterRead;
+        }
         --state.reset_frames_remaining;
+        if (state.reset_frames_remaining==0&&!state.reset_seen_by_rom)
+          state.reset_timed_out=true;
       } else if (state.startup_reset_delay_frames>0) {
         --state.startup_reset_delay_frames;
         if (state.startup_reset_delay_frames==0)
-          state.reset_frames_remaining=kConsoleSwitchPulseFrames;
+          request_console_reset(state);
       }
       state.pending_select_pulse=false;
       if (audio) {
