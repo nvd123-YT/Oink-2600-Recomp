@@ -153,24 +153,23 @@ void test_vsync_frame_sync_and_ntsc_picture_origin() {
   };
 
   write_bus(bus,cycle,0x0009,0x0e); // Bright neutral background.
+  write_bus(bus,cycle,0x0001,0x00); // Picture output enabled for every test line.
   align_to_scanline();
-  write_bus(bus,cycle,0x0001,0x02); // Assert VBLANK through the top border.
-  align_to_scanline();
+
   write_bus(bus,cycle,0x0000,0x02); // Assert VSYNC at a scanline boundary.
   align_to_scanline();              // Complete the first VSYNC scanline.
   advance_bus(bus,cycle,2U*76U);    // Two more complete VSYNC scanlines.
   write_bus(bus,cycle,0x0000,0x00); // Falling edge starts raster line zero.
   assert(machine.frame_count()==1U);
 
-  // The first 37 scanlines after VSYNC clear are vertical blank. The
-  // one-cycle register write leaves the bus at color clock 3; another 21
-  // cycles reaches color clock 66, just before the first visible pixel clock.
-  advance_bus(bus,cycle,37U*76U);
-  write_bus(bus,cycle,0x0001,0x00); // Release VBLANK at the active-picture edge.
-  advance_bus(bus,cycle,21U);
-  // The active-image crop is fixed to the NTSC raster origin, independent
-  // of host window size. Verify the shared video contract constants here;
-  // the frame-boundary behavior itself is asserted below.
+  // Run far enough to fill the full 262-line raster. Odd and even lines must
+  // both be rendered; checking late visible rows also catches a raster that
+  // stops early and leaves the bottom of the active picture outside the crop.
+  advance_bus(bus,cycle,229U*76U);
+  const auto pixels=machine.framebuffer();
+  assert(pixels[37U*160U]==0xffecececU);
+  assert(pixels[38U*160U]==0xffecececU);
+  assert(pixels[227U*160U]==0xffecececU);
   assert(atari2600::AtariMachine::NtscFirstVisibleLine==37);
   assert(atari2600::AtariMachine::NtscVisibleHeight==192);
 
