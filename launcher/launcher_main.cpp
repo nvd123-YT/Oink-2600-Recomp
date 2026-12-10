@@ -87,6 +87,8 @@ struct AppState {
   std::array<std::uint8_t,4> paddle_values{128,128,128,128};
   ri_context* input_core{};
   std::uint32_t last_host_actions{};
+  std::array<bool,5> last_sdl_player1_keys{};
+  std::uint32_t last_sdl_device_buttons{};
   std::string input_device_name{"Keyboard"};
   recomp::InputDiagnostics input_trace{};
   int capture_key{-1};
@@ -248,6 +250,12 @@ std::size_t update_input_snapshot(AppState& state,std::array<ri_device,1>& devic
     const auto count=std::min<std::size_t>(static_cast<std::size_t>(key_count),keys.size());
     for (std::size_t i=0;i<count;++i) keys[i]=physical_keys[i]?1U:0U;
   }
+  for (std::size_t i=0;i<state.last_sdl_player1_keys.size();++i) {
+    const auto key=static_cast<unsigned>(state.settings.keys[i]);
+    state.last_sdl_player1_keys[i]=physical_keys&&key<static_cast<unsigned>(key_count)&&
+        key<SDL_SCANCODE_COUNT&&physical_keys[key]!=0;
+  }
+  state.last_sdl_device_buttons=0;
   // Preserve short key taps and gamepad-button taps that happen between two
   // emulated frames. The core consumes the resulting host-owned snapshot.
   for (std::size_t i=0;i<kActionCount;++i) {
@@ -275,6 +283,7 @@ std::size_t update_input_snapshot(AppState& state,std::array<ri_device,1>& devic
           SDL_GetGamepadAxis(state.gamepad,static_cast<SDL_GamepadAxis>(axis)));
       devices[0]=device;
       count=1;
+      state.last_sdl_device_buttons=device.buttons;
       state.input_device_name=name?name:"Gamepad";
     }
   } else if (state.joystick) {
@@ -296,6 +305,7 @@ std::size_t update_input_snapshot(AppState& state,std::array<ri_device,1>& devic
           SDL_GetJoystickAxis(state.joystick,axis));
       devices[0]=device;
       count=1;
+      state.last_sdl_device_buttons=device.buttons;
       state.input_device_name=name?name:"Raw controller";
     }
   } else {
@@ -775,7 +785,12 @@ void draw_game_hud(AppState& state) {
     const auto& trace=state.input_trace;
     const auto& applied=trace.applied;
     ImGui::Text("SDL device: %s",state.input_device_name.c_str());
-    ImGui::Text("Host action mask: 0x%05X",state.last_host_actions);
+    ImGui::Text("SDL raw keys: UP %s  DOWN %s  LEFT %s  RIGHT %s  SPACE %s",
+      state.last_sdl_player1_keys[0]?"DOWN":"--",state.last_sdl_player1_keys[1]?"DOWN":"--",
+      state.last_sdl_player1_keys[2]?"DOWN":"--",state.last_sdl_player1_keys[3]?"DOWN":"--",
+      state.last_sdl_player1_keys[4]?"DOWN":"--");
+    ImGui::Text("SDL raw button mask: 0x%08X",state.last_sdl_device_buttons);
+    ImGui::Text("Mapped host action mask: 0x%05X",state.last_host_actions);
     ImGui::Text("P1 joystick: U %s  D %s  L %s  R %s  FIRE %s",
       applied.joysticks[0].up?"DOWN":"--",applied.joysticks[0].down?"DOWN":"--",
       applied.joysticks[0].left?"DOWN":"--",applied.joysticks[0].right?"DOWN":"--",
