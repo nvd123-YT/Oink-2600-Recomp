@@ -31,6 +31,13 @@ struct InputDiagnostics {
   std::uint8_t last_swchb{0xff};
   std::uint8_t last_fire1{0x80};
   std::uint8_t last_fire2{0x80};
+  std::uint8_t swacnt{};
+  std::uint8_t swcha_output{0xff};
+  std::uint16_t cpu_pc{};
+  std::uint8_t cpu_a{},cpu_x{},cpu_y{},cpu_sp{},cpu_status{};
+  // Oink uses these zero-page bytes to cache the sampled left/right joystick
+  // nibbles and select the currently active controller.
+  std::uint8_t ram_84{},ram_85{},ram_dd{};
 };
 struct VideoFrame {
   std::uint32_t width{};
