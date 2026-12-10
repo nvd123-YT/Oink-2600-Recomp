@@ -86,11 +86,31 @@ public:
   std::vector<float> take_audio_samples() override { return machine_.take_audio_samples(); }
   [[nodiscard]] std::string_view last_error() const override { return error_; }
   [[nodiscard]] recomp::InputDiagnostics input_diagnostics() const override {
-    const auto reads = machine_.input_read_diagnostics();
-    return {last_input_,reads.swcha_reads,reads.swchb_reads,
-      reads.reset_asserted_reads,reads.select_asserted_reads,
-      reads.fire1_reads,reads.fire2_reads,reads.last_swcha,reads.last_swchb,
-      reads.last_fire1,reads.last_fire2};
+    const auto reads=machine_.input_read_diagnostics();
+    recomp::InputDiagnostics result{};
+    result.applied=last_input_;
+    result.swcha_reads=reads.swcha_reads;
+    result.swchb_reads=reads.swchb_reads;
+    result.reset_asserted_reads=reads.reset_asserted_reads;
+    result.select_asserted_reads=reads.select_asserted_reads;
+    result.fire1_reads=reads.fire1_reads;
+    result.fire2_reads=reads.fire2_reads;
+    result.last_swcha=reads.last_swcha;
+    result.last_swchb=reads.last_swchb;
+    result.last_fire1=reads.last_fire1;
+    result.last_fire2=reads.last_fire2;
+    result.swacnt=reads.swacnt;
+    result.swcha_output=reads.swcha_output;
+    result.cpu_pc=reads.cpu_pc;
+    result.cpu_a=reads.cpu_a;
+    result.cpu_x=reads.cpu_x;
+    result.cpu_y=reads.cpu_y;
+    result.cpu_sp=reads.cpu_sp;
+    result.cpu_status=reads.cpu_status;
+    result.ram_84=reads.ram_84;
+    result.ram_85=reads.ram_85;
+    result.ram_dd=reads.ram_dd;
+    return result;
   }
 };
 } // namespace
