@@ -638,7 +638,19 @@ std::uint64_t AtariMachine::frame_count() const noexcept { return impl_->tia.fra
 std::uint64_t AtariMachine::cpu_cycles() const noexcept { return impl_->cpu.cycles; }
 std::string_view AtariMachine::last_error() const noexcept { return impl_->error; }
 InputReadDiagnostics AtariMachine::input_read_diagnostics() const noexcept {
-  return impl_->input_reads;
+  auto result=impl_->input_reads;
+  result.swacnt=impl_->riot.swacnt;
+  result.swcha_output=impl_->riot.swcha;
+  result.cpu_pc=impl_->cpu.pc;
+  result.cpu_a=impl_->cpu.a;
+  result.cpu_x=impl_->cpu.x;
+  result.cpu_y=impl_->cpu.y;
+  result.cpu_sp=impl_->cpu.sp;
+  result.cpu_status=impl_->cpu.status;
+  result.ram_84=impl_->ram[0x04];
+  result.ram_85=impl_->ram[0x05];
+  result.ram_dd=impl_->ram[0x5d];
+  return result;
 }
 
 void AtariMachine::set_joystick(unsigned player, JoystickState state) {
