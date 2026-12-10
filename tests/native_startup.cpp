@@ -143,6 +143,39 @@ void test_tia_vertical_delay_latch() {
   assert(machine.framebuffer()[40]==0xffecececU);
 }
 
+void test_vsync_frame_sync_and_ntsc_picture_origin() {
+  auto machine=make_test_machine();
+  auto& bus=machine.native_cpu_bus();
+  auto cycle=machine.cpu_cycles();
+
+  write_bus(bus,cycle,0x0009,0x0e); // Bright neutral background.
+  write_bus(bus,cycle,0x0001,0x02); // Assert VBLANK through the top border.
+  write_bus(bus,cycle,0x0000,0x02); // Assert VSYNC.
+
+  // Keep VSYNC asserted for three complete scanlines, then clear it.
+  advance_bus(bus,cycle,3U*76U-3U);
+  write_bus(bus,cycle,0x0000,0x00);
+  assert(machine.frame_count()==1U);
+
+  // The first 37 scanlines after VSYNC clear are vertical blank.
+  advance_bus(bus,cycle,37U*76U);
+  write_bus(bus,cycle,0x0001,0x00); // Release VBLANK at the active-picture edge.
+  advance_bus(bus,cycle,21U);      // Reach visible pixel x=0 on scanline 37.
+  const auto pixels=machine.framebuffer();
+  assert(pixels[36U*160U]==0xff000000U);
+  assert(pixels[37U*160U]==0xffecececU);
+
+  // Once VSYNC has been observed, the old fixed-262-line fallback must not
+  // advance frames independently. Only the next VSYNC falling edge does.
+  advance_bus(bus,cycle,262U*76U);
+  assert(machine.frame_count()==1U);
+  write_bus(bus,cycle,0x0000,0x02);
+  advance_bus(bus,cycle,3U*76U);
+  assert(machine.frame_count()==1U);
+  write_bus(bus,cycle,0x0000,0x00);
+  assert(machine.frame_count()==2U);
+}
+
 void test_ntsc_palette_lookup() {
   auto machine=make_test_machine();
   auto& bus=machine.native_cpu_bus();
@@ -202,6 +235,7 @@ int main() {
   test_joystick_and_fire_inputs();
   test_oink_console_switch_defaults();
   test_tia_vertical_delay_latch();
+  test_vsync_frame_sync_and_ntsc_picture_origin();
   test_ntsc_palette_lookup();
   test_hmove_blanks_only_eight_pixels();
   return 0;
