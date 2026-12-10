@@ -23,7 +23,8 @@
 namespace {
 constexpr std::size_t kActionCount = 18;
 constexpr std::size_t kGamepadActionCount = 10;
-constexpr std::uint32_t kConsoleSwitchPulseFrames=8;
+constexpr std::uint32_t kConsoleSwitchPulseFrames=2;
+constexpr std::uint32_t kStartupResetDelayFrames=60;
 constexpr const char* kActionNames[kActionCount] = {
   "Joystick 1 Up","Joystick 1 Down","Joystick 1 Left","Joystick 1 Right","Joystick 1 Fire",
   "Joystick 2 Up","Joystick 2 Down","Joystick 2 Left","Joystick 2 Right","Joystick 2 Fire",
@@ -100,6 +101,9 @@ struct AppState {
   bool show_menu{true};
   bool game_started{false};
   bool paused{false};
+  // The Atari Reset switch is a software-readable SWCHB input, not a CPU
+  // reset line. Let the ROM finish booting before asserting it.
+  std::uint32_t startup_reset_delay_frames{};
   std::uint32_t reset_frames_remaining{};
   bool pending_select_pulse{false};
   bool rom_valid{false};
@@ -457,6 +461,8 @@ void process_file_dialog_result(AppState& state) {
       ? "Verified. This dump matches the native Oink! build."
       : std::string(state.game->last_error());
     state.game_started=false;
+    state.startup_reset_delay_frames=0;
+    state.reset_frames_remaining=0;
     state.runtime_error.clear();
     save_settings(state);
   }
@@ -606,9 +612,12 @@ void draw_controls(AppState& state) {
 void start_or_resume_game(AppState& state) {
   if (!state.rom_valid||!state.game->is_loaded()) return;
   if (!state.game_started) {
-    state.game->reset();
+    // load_game_file() already performed the one real power-on CPU reset.
+    // Do not reboot the CPU here: first let Oink complete its boot/demo
+    // initialization, then press the software Reset switch through SWCHB.
     state.game_started=true;
-    state.reset_frames_remaining=kConsoleSwitchPulseFrames;
+    state.startup_reset_delay_frames=kStartupResetDelayFrames;
+    state.reset_frames_remaining=0;
     state.runtime_error.clear();
   }
   state.paused=false;
@@ -787,6 +796,7 @@ void draw_game_hud(AppState& state) {
   if (ImGui::Button(state.paused?"Resume":"Pause")) state.paused=!state.paused;
   ImGui::SameLine();
   if (ImGui::Button("RESET GAME")) {
+    state.startup_reset_delay_frames=0;
     state.reset_frames_remaining=kConsoleSwitchPulseFrames;
     state.runtime_error.clear();
     state.paused=false;
@@ -819,6 +829,12 @@ void draw_game_hud(AppState& state) {
     ImGui::Text("Atari SWCHB reads: %llu  Reset-low samples: %llu  last: 0x%02X",
       static_cast<unsigned long long>(trace.swchb_reads),
       static_cast<unsigned long long>(trace.reset_asserted_reads),trace.last_swchb);
+    if (state.startup_reset_delay_frames>0)
+      ImGui::Text("Booting Oink before Reset: %u frames remaining",
+        state.startup_reset_delay_frames);
+    else if (state.reset_frames_remaining>0)
+      ImGui::Text("Console Reset switch active: %u frames remaining",
+        state.reset_frames_remaining);
     ImGui::Text("Atari INPT4 / Fire reads: %llu  last value: 0x%02X",
       static_cast<unsigned long long>(trace.fire1_reads),trace.last_fire1);
     ImGui::TextDisabled("Atari input ports are active-low: 0x00 = pressed, 0x80 = released.");
@@ -996,6 +1012,7 @@ int main() {
             state.paused=true;
             state.show_menu=true;
           } else if (event.key.key==SDLK_F2&&state.game->is_loaded()) {
+            state.startup_reset_delay_frames=0;
             state.reset_frames_remaining=kConsoleSwitchPulseFrames;
             state.runtime_error.clear();
             state.paused=false;
@@ -1087,7 +1104,13 @@ int main() {
       // One game frame has now observed all presses latched since the
       // previous frame; held inputs remain active through their live state.
       state.action_pressed_latch.fill(false);
-      if (state.reset_frames_remaining>0) --state.reset_frames_remaining;
+      if (state.reset_frames_remaining>0) {
+        --state.reset_frames_remaining;
+      } else if (state.startup_reset_delay_frames>0) {
+        --state.startup_reset_delay_frames;
+        if (state.startup_reset_delay_frames==0)
+          state.reset_frames_remaining=kConsoleSwitchPulseFrames;
+      }
       state.pending_select_pulse=false;
       if (audio) {
         auto samples=state.game->take_audio_samples();
