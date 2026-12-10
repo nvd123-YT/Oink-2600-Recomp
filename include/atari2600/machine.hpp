@@ -34,6 +34,18 @@ struct MachineRunResult {
   std::string error;
 };
 
+// Counts and the latest values of the real Atari input ports read by the game.
+// These counters are reset with the machine and are used by the launcher input
+// diagnostic so host input can be distinguished from guest-side input reads.
+struct InputReadDiagnostics {
+  std::uint64_t swcha_reads{};
+  std::uint64_t fire1_reads{};
+  std::uint64_t fire2_reads{};
+  std::uint8_t last_swcha{0xff};
+  std::uint8_t last_fire1{0x80};
+  std::uint8_t last_fire2{0x80};
+};
+
 // First playable-system integration target: 13-bit Atari address decoding,
 // cycle-synchronized TIA/RIOT access, and a software-rendered 160-pixel raster.
 // This currently supports linear 2 KiB/4 KiB cartridges only.
@@ -61,6 +73,7 @@ public:
   [[nodiscard]] std::uint64_t frame_count() const noexcept;
   [[nodiscard]] std::uint64_t cpu_cycles() const noexcept;
   [[nodiscard]] std::string_view last_error() const noexcept;
+  [[nodiscard]] InputReadDiagnostics input_read_diagnostics() const noexcept;
 
   void set_joystick(unsigned player, JoystickState state);
   // Paddle indices 0/1 are on controller port 0; 2/3 are on port 1.

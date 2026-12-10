@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GeneratedAtariGame VERSION 1.0.0 LANGUAGES CXX)
+project(GeneratedAtariGame VERSION 1.0.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -47,6 +47,17 @@ target_include_directories(game_imgui PUBLIC
 )
 target_link_libraries(game_imgui PUBLIC SDL3::SDL3)
 
+# Input policy is shared with other native recompilation launchers. SDL3
+# device polling remains in the Oink platform adapter.
+add_library(recomp-input-core STATIC
+  vendor/recomp-input-core/src/recomp_input.c
+  vendor/recomp-input-core/src/effects.c
+)
+target_include_directories(recomp-input-core PUBLIC
+  vendor/recomp-input-core/include
+)
+target_compile_features(recomp-input-core PUBLIC c_std_99)
+
 file(GLOB_RECURSE GENERATED_GAME_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_CURRENT_SOURCE_DIR}/src/generated/*.cpp"
   "${CMAKE_CURRENT_SOURCE_DIR}/src/runtime/*.cpp"
@@ -68,7 +79,7 @@ add_executable(game-launcher launcher/launcher_main.cpp)
 target_compile_definitions(game-launcher PRIVATE
   GAME_LAUNCHER_PROJECT_NAME="${PROJECT_NAME}"
 )
-target_link_libraries(game-launcher PRIVATE generated-game game_imgui SDL3::SDL3)
+target_link_libraries(game-launcher PRIVATE generated-game game_imgui SDL3::SDL3 recomp-input-core)
 
 include(CTest)
 if(BUILD_TESTING)
@@ -80,6 +91,23 @@ if(BUILD_TESTING)
     target_compile_options(launcher-preflight-test PRIVATE -UNDEBUG)
   endif()
   add_test(NAME launcher-preflight COMMAND launcher-preflight-test)
+
+  add_executable(recomp-input-core-contract
+    vendor/recomp-input-core/tests/input_test.c
+    vendor/recomp-input-core/tests/fake_sdl.c
+    vendor/recomp-input-core/tests/oracle/launcher_input.c
+  )
+  target_include_directories(recomp-input-core-contract PRIVATE
+    vendor/recomp-input-core/tests
+  )
+  target_link_libraries(recomp-input-core-contract PRIVATE recomp-input-core)
+  add_test(NAME recomp-input-core-contract COMMAND recomp-input-core-contract)
+
+  add_executable(recomp-input-effects-contract
+    vendor/recomp-input-core/tests/effects_test.c
+  )
+  target_link_libraries(recomp-input-effects-contract PRIVATE recomp-input-core)
+  add_test(NAME recomp-input-effects-contract COMMAND recomp-input-effects-contract)
 endif()
 
 if(APPLE)

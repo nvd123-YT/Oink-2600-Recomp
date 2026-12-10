@@ -19,6 +19,15 @@ struct InputState {
   bool left_difficulty_b{true};
   bool right_difficulty_b{true};
 };
+struct InputDiagnostics {
+  InputState applied{};
+  std::uint64_t swcha_reads{};
+  std::uint64_t fire1_reads{};
+  std::uint64_t fire2_reads{};
+  std::uint8_t last_swcha{0xff};
+  std::uint8_t last_fire1{0x80};
+  std::uint8_t last_fire2{0x80};
+};
 struct VideoFrame {
   std::uint32_t width{};
   std::uint32_t height{};
@@ -35,6 +44,7 @@ public:
   [[nodiscard]] virtual VideoFrame video_frame() const = 0;
   [[nodiscard]] virtual std::vector<float> take_audio_samples() = 0;
   [[nodiscard]] virtual std::string_view last_error() const = 0;
+  [[nodiscard]] virtual InputDiagnostics input_diagnostics() const = 0;
 };
 [[nodiscard]] std::unique_ptr<Game> create_game();
 } // namespace recomp

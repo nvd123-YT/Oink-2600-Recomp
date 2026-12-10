@@ -77,6 +77,16 @@ void test_joystick_and_fire_inputs() {
   assert((read_bus(bus,cycle,0x000c)&0x80U)==0);
   machine.set_joystick(1,{false,false,false,false,true});
   assert((read_bus(bus,cycle,0x000d)&0x80U)==0);
+  auto reads=machine.input_read_diagnostics();
+  assert(reads.swcha_reads>=8);
+  assert(reads.fire1_reads>0 && reads.fire2_reads>0);
+  assert(reads.last_fire1==0x00U && reads.last_fire2==0x00U);
+  machine.set_joystick(0,{});
+  machine.set_joystick(1,{});
+  (void)read_bus(bus,cycle,0x000c);
+  (void)read_bus(bus,cycle,0x000d);
+  reads=machine.input_read_diagnostics();
+  assert(reads.last_fire1==0x80U && reads.last_fire2==0x80U);
 }
 
 void test_oink_console_switch_defaults() {

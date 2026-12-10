@@ -497,6 +497,7 @@ struct AtariMachine::Impl {
   std::uint64_t elapsed_cycles{};
   bool is_loaded{false};
   std::string error;
+  InputReadDiagnostics input_reads{};
 
   void sync_to(std::uint64_t target) {
     if (target <= elapsed_cycles) return;
@@ -514,10 +515,26 @@ struct AtariMachine::Impl {
       return static_cast<std::uint8_t>(cartridge.read(address));
     }
     if ((address & 0x0080U) != 0) {
-      if ((address & 0x0200U) != 0) return riot.read(address);
+      if ((address & 0x0200U) != 0) {
+        const auto value = riot.read(address);
+        if ((address & 0x001fU) == 0x00U) {
+          ++input_reads.swcha_reads;
+          input_reads.last_swcha = value;
+        }
+        return value;
+      }
       return ram[address & 0x007fU];
     }
-    return tia.read(address);
+    const auto value = tia.read(address);
+    const auto input_port = address & 0x000fU;
+    if (input_port == 0x0cU) {
+      ++input_reads.fire1_reads;
+      input_reads.last_fire1 = value;
+    } else if (input_port == 0x0dU) {
+      ++input_reads.fire2_reads;
+      input_reads.last_fire2 = value;
+    }
+    return value;
   }
 
   void write_bus(std::uint16_t raw_address, std::uint8_t value) {
@@ -576,6 +593,7 @@ void AtariMachine::reset() {
   impl_->elapsed_cycles = 0;
   impl_->instruction_start = 0;
   impl_->error.clear();
+  impl_->input_reads = {0,0,0,0xff,0x80,0x80};
   impl_->update_inputs();
   impl_->cpu = {};
   impl_->cpu.sp = 0xfd;
@@ -609,6 +627,9 @@ std::vector<float> AtariMachine::take_audio_samples() {
 std::uint64_t AtariMachine::frame_count() const noexcept { return impl_->tia.frames; }
 std::uint64_t AtariMachine::cpu_cycles() const noexcept { return impl_->cpu.cycles; }
 std::string_view AtariMachine::last_error() const noexcept { return impl_->error; }
+InputReadDiagnostics AtariMachine::input_read_diagnostics() const noexcept {
+  return impl_->input_reads;
+}
 
 void AtariMachine::set_joystick(unsigned player, JoystickState state) {
   if (player >= 2) return;

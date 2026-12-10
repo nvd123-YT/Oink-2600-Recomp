@@ -26,7 +26,7 @@ Oink! uses the left joystick port for Player 1. Defaults:
 
 Both Atari difficulty switches default to B, which is the game's standard setting. They can be changed from the launcher's Controls tab.
 
-The launcher supports SDL gamepads and also falls back to raw SDL joystick devices when a controller has no SDL gamepad mapping.
+The launcher supports SDL gamepads and also falls back to raw SDL joystick devices when a controller has no SDL gamepad mapping. SDL3 owns device discovery and snapshots; `recomp-input-core` owns source selection, binding policy, sampling, and reconnect identity. The in-game input diagnostics separate the host action state from the values actually read by the Atari game.
 
 ## Launcher features
 
