@@ -39,9 +39,13 @@ struct MachineRunResult {
 // diagnostic so host input can be distinguished from guest-side input reads.
 struct InputReadDiagnostics {
   std::uint64_t swcha_reads{};
+  std::uint64_t swchb_reads{};
+  std::uint64_t reset_asserted_reads{};
+  std::uint64_t select_asserted_reads{};
   std::uint64_t fire1_reads{};
   std::uint64_t fire2_reads{};
   std::uint8_t last_swcha{0xff};
+  std::uint8_t last_swchb{0xff};
   std::uint8_t last_fire1{0x80};
   std::uint8_t last_fire2{0x80};
 };
