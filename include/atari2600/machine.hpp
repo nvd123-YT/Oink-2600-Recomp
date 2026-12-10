@@ -64,6 +64,8 @@ class AtariMachine final : private CpuBus {
 public:
   static constexpr int ScreenWidth = 160;
   static constexpr int NtscHeight = 262;
+  static constexpr int NtscFirstVisibleLine = 37;
+  static constexpr int NtscVisibleHeight = 192;
 
   AtariMachine();
   ~AtariMachine();
