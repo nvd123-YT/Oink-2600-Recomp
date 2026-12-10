@@ -245,7 +245,7 @@ void configure_input_profile(AppState& state,bool has_device) {
 std::size_t update_input_snapshot(AppState& state,std::array<ri_device,1>& devices,
                                   std::array<std::uint8_t,RI_MAX_KEYS>& keys) {
   int key_count=0;
-  const Uint8* physical_keys=SDL_GetKeyboardState(&key_count);
+  const bool* physical_keys=SDL_GetKeyboardState(&key_count);
   if (physical_keys&&key_count>0) {
     const auto count=std::min<std::size_t>(static_cast<std::size_t>(key_count),keys.size());
     for (std::size_t i=0;i<count;++i) keys[i]=physical_keys[i]?1U:0U;
