@@ -164,7 +164,7 @@ void test_vsync_frame_sync_and_ntsc_picture_origin() {
   // The first 37 scanlines after VSYNC clear are vertical blank.
   advance_bus(bus,cycle,37U*76U);
   write_bus(bus,cycle,0x0001,0x00); // Release VBLANK at the active-picture edge.
-  advance_bus(bus,cycle,21U);      // Reach visible pixel x=0 on scanline 37.
+  advance_bus(bus,cycle,20U);      // Reach visible pixel x=0 on scanline 37.
   const auto pixels=machine.framebuffer();
   assert(pixels[36U*160U]==0xff000000U);
   assert(pixels[37U*160U]==0xffecececU);
