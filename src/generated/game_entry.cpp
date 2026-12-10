@@ -12,6 +12,7 @@ namespace {
 class GeneratedNativeGame final : public recomp::Game {
   atari2600::AtariMachine machine_;
   std::string error_;
+  recomp::InputState last_input_{};
 public:
   bool load_game_file(const std::filesystem::path& path) override {
     auto result = atari2600::load_cartridge(path);
@@ -44,10 +45,12 @@ public:
   [[nodiscard]] bool is_loaded() const noexcept override { return machine_.loaded(); }
   void reset() override {
     if (machine_.loaded()) machine_.reset();
+    last_input_ = {};
     error_.clear();
   }
   void run_frame(const recomp::InputState& input) override {
     if (!error_.empty() || !machine_.loaded()) return;
+    last_input_ = input;
     for (unsigned player = 0; player < 2; ++player) {
       const auto& joy = input.joysticks[player];
       machine_.set_joystick(player,{joy.up,joy.down,joy.left,joy.right,joy.fire});
@@ -82,6 +85,11 @@ public:
   }
   std::vector<float> take_audio_samples() override { return machine_.take_audio_samples(); }
   [[nodiscard]] std::string_view last_error() const override { return error_; }
+  [[nodiscard]] recomp::InputDiagnostics input_diagnostics() const override {
+    const auto reads = machine_.input_read_diagnostics();
+    return {last_input_,reads.swcha_reads,reads.fire1_reads,reads.fire2_reads,
+      reads.last_swcha,reads.last_fire1,reads.last_fire2};
+  }
 };
 } // namespace
 std::unique_ptr<recomp::Game> recomp::create_game() {
