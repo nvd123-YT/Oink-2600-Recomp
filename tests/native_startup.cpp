@@ -148,6 +148,10 @@ void test_vsync_frame_sync_and_ntsc_picture_origin() {
   auto& bus=machine.native_cpu_bus();
   auto cycle=machine.cpu_cycles();
 
+  // The synthetic power-on reset consumes seven CPU cycles; align to the
+  // beginning of a scanline before measuring the three-line VSYNC pulse.
+  advance_bus(bus,cycle,76U-static_cast<unsigned>(cycle%76U));
+
   write_bus(bus,cycle,0x0009,0x0e); // Bright neutral background.
   write_bus(bus,cycle,0x0001,0x02); // Assert VBLANK through the top border.
   write_bus(bus,cycle,0x0000,0x02); // Assert VSYNC.
