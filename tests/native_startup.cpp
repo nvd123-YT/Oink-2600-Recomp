@@ -95,7 +95,7 @@ void test_oink_console_switch_defaults() {
   auto cycle=machine.cpu_cycles();
 
   // Oink! standard play is difficulty B/B. RESET, SELECT and COLOR are
-  // inactive (high) until a one-frame button pulse is requested.
+  // inactive (high) until a momentary button pulse is requested.
   machine.set_console_switches(0x3f);
   auto switches=read_bus(bus,cycle,0x0282);
   assert((switches&0xc0U)==0x00U);
@@ -107,6 +107,11 @@ void test_oink_console_switch_defaults() {
   machine.set_console_switches(0x3d); // SELECT asserted low.
   switches=read_bus(bus,cycle,0x0282);
   assert((switches&0x02U)==0);
+  const auto reads=machine.input_read_diagnostics();
+  assert(reads.swchb_reads==3);
+  assert(reads.reset_asserted_reads==1);
+  assert(reads.select_asserted_reads==1);
+  assert(reads.last_swchb==0x3dU);
 }
 
 void test_tia_vertical_delay_latch() {
