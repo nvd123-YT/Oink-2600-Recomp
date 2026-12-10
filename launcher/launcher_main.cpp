@@ -133,6 +133,28 @@ void request_console_reset(AppState& state) {
   state.reset_timed_out=false;
   state.reset_frames_remaining=kConsoleSwitchPulseMaxFrames;
 }
+void restart_game(AppState& state) {
+  if (!state.game||!state.rom_valid||!state.game->is_loaded()) return;
+
+  // A restart is a real Atari power-on reset, not just a momentary SWCHB
+  // switch press. This also recovers cleanly after a completed round.
+  state.game->reset();
+  state.game_started=true;
+  state.in_game=true;
+  state.show_menu=false;
+  state.paused=false;
+  state.startup_reset_delay_frames=kStartupResetDelayFrames;
+  state.reset_frames_remaining=0;
+  state.reset_asserted_reads_before=0;
+  state.reset_seen_by_rom=false;
+  state.reset_timed_out=false;
+  state.pending_select_pulse=false;
+  state.key_down.fill(false);
+  state.action_pressed_latch.fill(false);
+  state.last_host_actions=0;
+  state.input_trace=state.game->input_diagnostics();
+  state.runtime_error.clear();
+}
 void set_default_controls(Settings& settings) {
   std::copy(std::begin(kDefaultKeys),std::end(kDefaultKeys),settings.keys.begin());
   std::copy(std::begin(kDefaultButtons),std::end(kDefaultButtons),settings.buttons.begin());
@@ -795,76 +817,20 @@ void draw_launcher_menu(AppState& state) {
 }
 
 void draw_game_hud(AppState& state) {
+  // Keep only the two useful gameplay actions on screen. The complete
+  // launcher/settings UI is available with Escape while the game is paused.
   ImGui::SetNextWindowPos(ImVec2(18,18),ImGuiCond_Always);
   ImGui::SetNextWindowBgAlpha(0.82F);
   ImGui::PushStyleVar(ImGuiStyleVar_WindowRounding,8.0F);
-  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(14,10));
-  ImGui::Begin("##oink_game_hud",nullptr,ImGuiWindowFlags_AlwaysAutoResize|
-    ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings);
-  ImGui::TextColored(ImVec4(1.0F,0.78F,0.28F,1.0F),"OINK!");
+  ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(10,8));
+  ImGui::Begin("##oink_game_controls",nullptr,ImGuiWindowFlags_AlwaysAutoResize|
+    ImGuiWindowFlags_NoDecoration|ImGuiWindowFlags_NoSavedSettings|
+    ImGuiWindowFlags_NoNavFocus|ImGuiWindowFlags_NoMove);
+  if (ImGui::Button("RESET",ImVec2(92,38))) restart_game(state);
   ImGui::SameLine();
-  if (ImGui::Button("Launcher / Settings")) {
-    state.in_game=false;
-    state.paused=true;
-    state.show_menu=true;
-  }
-  ImGui::SameLine();
-  if (ImGui::Button(state.paused?"Resume":"Pause")) state.paused=!state.paused;
-  ImGui::SameLine();
-  if (ImGui::Button("RESET GAME")) {
-    state.startup_reset_delay_frames=0;
-    request_console_reset(state);
-    state.runtime_error.clear();
-    state.paused=false;
-  }
-  ImGui::SameLine();
-  if (ImGui::Button("SELECT MODE")) {
+  if (ImGui::Button("MODE",ImVec2(92,38))) {
     state.pending_select_pulse=true;
     state.paused=false;
-  }
-  if (state.paused) ImGui::TextUnformatted("PAUSED");
-  if (!state.runtime_error.empty())
-    ImGui::TextColored(ImVec4(1.0F,0.35F,0.25F,1.0F),"%s",state.runtime_error.c_str());
-  ImGui::Separator();
-  if (ImGui::CollapsingHeader("INPUT DIAGNOSTICS",ImGuiTreeNodeFlags_DefaultOpen)) {
-    const auto& trace=state.input_trace;
-    const auto& applied=trace.applied;
-    ImGui::Text("SDL device: %s",state.input_device_name.c_str());
-    ImGui::Text("SDL raw keys: UP %s  DOWN %s  LEFT %s  RIGHT %s  SPACE %s",
-      state.last_sdl_player1_keys[0]?"DOWN":"--",state.last_sdl_player1_keys[1]?"DOWN":"--",
-      state.last_sdl_player1_keys[2]?"DOWN":"--",state.last_sdl_player1_keys[3]?"DOWN":"--",
-      state.last_sdl_player1_keys[4]?"DOWN":"--");
-    ImGui::Text("SDL raw button mask: 0x%08X",state.last_sdl_device_buttons);
-    ImGui::Text("Mapped host action mask: 0x%05X",state.last_host_actions);
-    ImGui::Text("P1 joystick: U %s  D %s  L %s  R %s  FIRE %s",
-      applied.joysticks[0].up?"DOWN":"--",applied.joysticks[0].down?"DOWN":"--",
-      applied.joysticks[0].left?"DOWN":"--",applied.joysticks[0].right?"DOWN":"--",
-      applied.joysticks[0].fire?"DOWN":"--");
-    ImGui::Text("Atari SWCHA reads: %llu  last value: 0x%02X  SWACNT: 0x%02X",
-      static_cast<unsigned long long>(trace.swcha_reads),trace.last_swcha,trace.swacnt);
-    ImGui::Text("Atari SWCHB reads: %llu  Reset-low samples: %llu  last: 0x%02X",
-      static_cast<unsigned long long>(trace.swchb_reads),
-      static_cast<unsigned long long>(trace.reset_asserted_reads),trace.last_swchb);
-    ImGui::Text("Oink input cache: $84=%02X  $85=%02X  active player $DD=%02X",
-      trace.ram_84,trace.ram_85,trace.ram_dd);
-    ImGui::Text("Guest CPU: PC=%04X  A=%02X X=%02X Y=%02X SP=%02X P=%02X",
-      trace.cpu_pc,trace.cpu_a,trace.cpu_x,trace.cpu_y,trace.cpu_sp,trace.cpu_status);
-    if (state.startup_reset_delay_frames>0)
-      ImGui::Text("Booting Oink before Reset: %u frames remaining",
-        state.startup_reset_delay_frames);
-    else if (state.reset_frames_remaining>0)
-      ImGui::Text("Waiting for Oink to sample Reset: %u frame budget  %s",
-        state.reset_frames_remaining,state.reset_seen_by_rom?"(ROM saw Reset)":"(not sampled yet)");
-    else if (state.reset_seen_by_rom)
-      ImGui::TextColored(ImVec4(0.30F,0.86F,0.52F,1.0F),"Oink sampled the Reset switch.");
-    else if (state.reset_timed_out)
-      ImGui::TextColored(ImVec4(1.0F,0.45F,0.30F,1.0F),"Oink did not read Reset while it was held.");
-    ImGui::Text("Atari INPT4 / Fire reads: %llu  last value: 0x%02X",
-      static_cast<unsigned long long>(trace.fire1_reads),trace.last_fire1);
-    ImGui::TextDisabled("Atari input ports are active-low: 0x00 = pressed, 0x80 = released.");
-    if (trace.swcha_reads==0&&trace.fire1_reads==0)
-      ImGui::TextColored(ImVec4(1.0F,0.65F,0.25F,1.0F),
-        "The game has not read its joystick/fire input ports yet.");
   }
   ImGui::End();
   ImGui::PopStyleVar(2);
@@ -1035,11 +1001,8 @@ int main() {
             state.in_game=false;
             state.paused=true;
             state.show_menu=true;
-          } else if (event.key.key==SDLK_F2&&state.game->is_loaded()) {
-            state.startup_reset_delay_frames=0;
-            request_console_reset(state);
-            state.runtime_error.clear();
-            state.paused=false;
+          } else if (event.key.key==SDLK_F2&&state.in_game&&state.game->is_loaded()) {
+            restart_game(state);
           } else if (event.key.key==SDLK_TAB&&state.in_game) {
             state.pending_select_pulse=true;
           } else if (event.key.key==SDLK_F11) {
