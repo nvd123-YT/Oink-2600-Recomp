@@ -23,6 +23,7 @@
 namespace {
 constexpr std::size_t kActionCount = 18;
 constexpr std::size_t kGamepadActionCount = 10;
+constexpr std::uint32_t kConsoleSwitchPulseFrames=8;
 constexpr const char* kActionNames[kActionCount] = {
   "Joystick 1 Up","Joystick 1 Down","Joystick 1 Left","Joystick 1 Right","Joystick 1 Fire",
   "Joystick 2 Up","Joystick 2 Down","Joystick 2 Left","Joystick 2 Right","Joystick 2 Fire",
@@ -99,7 +100,7 @@ struct AppState {
   bool show_menu{true};
   bool game_started{false};
   bool paused{false};
-  bool pending_reset_pulse{false};
+  std::uint32_t reset_frames_remaining{};
   bool pending_select_pulse{false};
   bool rom_valid{false};
   std::string rom_path;
@@ -407,7 +408,7 @@ recomp::InputState make_input(AppState& state) {
   }
   input.paddles=state.paddle_values;
   input.paddle_fire={p0.fire,p1.fire};
-  input.reset_pressed=state.pending_reset_pulse;
+  input.reset_pressed=(state.reset_frames_remaining>0);
   input.select_pressed=state.pending_select_pulse;
   input.color_pressed=keys[SDL_SCANCODE_F1]!=0;
   input.left_difficulty_b=state.settings.left_difficulty_b;
@@ -607,7 +608,7 @@ void start_or_resume_game(AppState& state) {
   if (!state.game_started) {
     state.game->reset();
     state.game_started=true;
-    state.pending_reset_pulse=true;
+    state.reset_frames_remaining=kConsoleSwitchPulseFrames;
     state.runtime_error.clear();
   }
   state.paused=false;
@@ -786,7 +787,7 @@ void draw_game_hud(AppState& state) {
   if (ImGui::Button(state.paused?"Resume":"Pause")) state.paused=!state.paused;
   ImGui::SameLine();
   if (ImGui::Button("RESET GAME")) {
-    state.pending_reset_pulse=true;
+    state.reset_frames_remaining=kConsoleSwitchPulseFrames;
     state.runtime_error.clear();
     state.paused=false;
   }
@@ -815,6 +816,9 @@ void draw_game_hud(AppState& state) {
       applied.joysticks[0].fire?"DOWN":"--");
     ImGui::Text("Atari SWCHA reads: %llu  last value: 0x%02X",
       static_cast<unsigned long long>(trace.swcha_reads),trace.last_swcha);
+    ImGui::Text("Atari SWCHB reads: %llu  Reset-low samples: %llu  last: 0x%02X",
+      static_cast<unsigned long long>(trace.swchb_reads),
+      static_cast<unsigned long long>(trace.reset_asserted_reads),trace.last_swchb);
     ImGui::Text("Atari INPT4 / Fire reads: %llu  last value: 0x%02X",
       static_cast<unsigned long long>(trace.fire1_reads),trace.last_fire1);
     ImGui::TextDisabled("Atari input ports are active-low: 0x00 = pressed, 0x80 = released.");
@@ -992,7 +996,7 @@ int main() {
             state.paused=true;
             state.show_menu=true;
           } else if (event.key.key==SDLK_F2&&state.game->is_loaded()) {
-            state.pending_reset_pulse=true;
+            state.reset_frames_remaining=kConsoleSwitchPulseFrames;
             state.runtime_error.clear();
             state.paused=false;
           } else if (event.key.key==SDLK_TAB&&state.in_game) {
@@ -1083,7 +1087,7 @@ int main() {
       // One game frame has now observed all presses latched since the
       // previous frame; held inputs remain active through their live state.
       state.action_pressed_latch.fill(false);
-      state.pending_reset_pulse=false;
+      if (state.reset_frames_remaining>0) --state.reset_frames_remaining;
       state.pending_select_pulse=false;
       if (audio) {
         auto samples=state.game->take_audio_samples();
