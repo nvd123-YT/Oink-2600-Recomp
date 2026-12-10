@@ -87,8 +87,10 @@ public:
   [[nodiscard]] std::string_view last_error() const override { return error_; }
   [[nodiscard]] recomp::InputDiagnostics input_diagnostics() const override {
     const auto reads = machine_.input_read_diagnostics();
-    return {last_input_,reads.swcha_reads,reads.fire1_reads,reads.fire2_reads,
-      reads.last_swcha,reads.last_fire1,reads.last_fire2};
+    return {last_input_,reads.swcha_reads,reads.swchb_reads,
+      reads.reset_asserted_reads,reads.select_asserted_reads,
+      reads.fire1_reads,reads.fire2_reads,reads.last_swcha,reads.last_swchb,
+      reads.last_fire1,reads.last_fire2};
   }
 };
 } // namespace
