@@ -787,6 +787,25 @@ void draw_game_hud(AppState& state) {
   if (state.paused) ImGui::TextUnformatted("PAUSED");
   if (!state.runtime_error.empty())
     ImGui::TextColored(ImVec4(1.0F,0.35F,0.25F,1.0F),"%s",state.runtime_error.c_str());
+  ImGui::Separator();
+  if (ImGui::CollapsingHeader("INPUT DIAGNOSTICS",ImGuiTreeNodeFlags_DefaultOpen)) {
+    const auto& trace=state.input_trace;
+    const auto& applied=trace.applied;
+    ImGui::Text("SDL device: %s",state.input_device_name.c_str());
+    ImGui::Text("Host action mask: 0x%05X",state.last_host_actions);
+    ImGui::Text("P1 joystick: U %s  D %s  L %s  R %s  FIRE %s",
+      applied.joysticks[0].up?"DOWN":"--",applied.joysticks[0].down?"DOWN":"--",
+      applied.joysticks[0].left?"DOWN":"--",applied.joysticks[0].right?"DOWN":"--",
+      applied.joysticks[0].fire?"DOWN":"--");
+    ImGui::Text("Atari SWCHA reads: %llu  last value: 0x%02X",
+      static_cast<unsigned long long>(trace.swcha_reads),trace.last_swcha);
+    ImGui::Text("Atari INPT4 / Fire reads: %llu  last value: 0x%02X",
+      static_cast<unsigned long long>(trace.fire1_reads),trace.last_fire1);
+    ImGui::TextDisabled("Atari input ports are active-low: 0x00 = pressed, 0x80 = released.");
+    if (trace.swcha_reads==0&&trace.fire1_reads==0)
+      ImGui::TextColored(ImVec4(1.0F,0.65F,0.25F,1.0F),
+        "The game has not read its joystick/fire input ports yet.");
+  }
   ImGui::End();
   ImGui::PopStyleVar(2);
 }
@@ -912,6 +931,11 @@ int main() {
   AppState state;
   state.game=std::move(game);
   state.window=window;
+  state.input_core=ri_create(1,static_cast<unsigned>(kActionCount),nullptr,nullptr);
+  if (!state.input_core) {
+    SDL_Log("Could not create the shared input core.");
+    state.running=false;
+  }
   load_settings(state);
   if (state.settings.fullscreen) apply_fullscreen(state);
   load_saved_rom(state);
@@ -1044,6 +1068,7 @@ int main() {
     if (state.in_game&&!state.paused&&now>=next_frame) {
       const auto input=make_input(state);
       state.game->run_frame(input);
+      state.input_trace=state.game->input_diagnostics();
       // One game frame has now observed all presses latched since the
       // previous frame; held inputs remain active through their live state.
       state.action_pressed_latch.fill(false);
@@ -1082,6 +1107,7 @@ int main() {
   save_settings(state);
   if (state.gamepad) SDL_CloseGamepad(state.gamepad);
   if (state.joystick) SDL_CloseJoystick(state.joystick);
+  if (state.input_core) ri_destroy(state.input_core);
   if (state.texture) SDL_DestroyTexture(state.texture);
   ImGui_ImplSDLRenderer3_Shutdown();
   ImGui_ImplSDL3_Shutdown();
